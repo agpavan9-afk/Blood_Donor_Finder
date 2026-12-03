@@ -56,6 +56,13 @@ The first start creates `blood_donor_finder.db` and seeds 20 synthetic donor rec
 
 ## Commands
 
+## Login accounts
+
+The local demonstration requires login. Donors `donor1` and `donor2` can view only their own profile and update availability. Staff accounts `central.staff`, `south.staff`, and `east.staff` are assigned to their respective hospitals; their request lists and matching operations are isolated by hospital.
+
+The default synthetic-demo password is `BloodLinkDemo!2026`. Set `DEMO_LOGIN_PASSWORD` before starting the server to override it. Accounts are preconfigured for demonstration, not real identity verification or public registration. Passwords are hashed in memory; random HttpOnly SameSite cookies expire after eight hours. Server restart signs everyone out. Deployments still require individual provisioned credentials, persistent account management and HTTPS.
+
+
 | Command | Purpose |
 | --- | --- |
 | `npm run build:c` | Strictly compile the console demo and C matcher |

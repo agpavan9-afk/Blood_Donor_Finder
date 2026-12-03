@@ -295,6 +295,7 @@
       const response = await fetch(API + path, options || {});
       const type = response.headers.get('content-type') || '';
       const data = type.includes('application/json') ? await response.json() : null;
+      if (response.status === 401 && state.user && path !== '/auth/login') { state.user = null; state.donors = []; state.requests = []; state.matchResult = null; showLogin(); }
       if (!response.ok) throw new Error(data && data.error ? data.error : 'The service returned an error (' + response.status + ').');
       return data;
     }
@@ -303,6 +304,14 @@
       serviceLabel.textContent = online ? 'Service connected' : 'Service unavailable';
     }
     async function loadSharedData() {
+      if (state.user.role === 'donor') {
+        state.donors = await api('/donors');
+        state.selectedDonorRef = state.user.donorRef;
+        state.view = 'donor';
+        setService(true);
+        render();
+        return;
+      }
       const results = await Promise.allSettled([
         api('/donors'),
         api('/hospitals'),
@@ -429,7 +438,10 @@
         '<div class="subtle-alert" style="grid-column:1 / -1">Demo only: changes affect a synthetic local record and do not notify a hospital. Availability does not confirm eligibility to donate. Do not enter real donor or patient information.</div></div>';
     }
     function render() {
+      if (!state.user) return;
       document.querySelectorAll('.nav-button').forEach(function (button) {
+        button.hidden = state.user.role === 'donor' ? button.dataset.view !== 'donor' : button.dataset.view === 'donor';
+        button.style.display = button.hidden ? 'none' : '';
         if (button.dataset.view === state.view) button.setAttribute('aria-current', 'page');
         else button.removeAttribute('aria-current');
       });
@@ -439,9 +451,16 @@
       if (state.view === 'donors') content.innerHTML = renderDonors();
       if (state.view === 'donor') content.innerHTML = renderDonorPortal();
       if (state.view === 'hospitals') content.innerHTML = renderHospitals();
+      if (state.user.role === 'donor') {
+        const selector = document.getElementById('donor-profile');
+        if (selector) selector.closest('section').remove();
+      }
+      content.insertAdjacentHTML('afterbegin', '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:20px"><span>Signed in as ' + escapeHtml(state.user.username) + '</span><button class="button button-secondary" id="logout">Sign out</button></div>');
+      document.getElementById('logout').onclick = async function () { await api('/auth/logout', { method: 'POST' }); location.reload(); };
       bindViewEvents();
     }
     function goTo(view) {
+      if (!state.user || (state.user.role === 'donor' && view !== 'donor') || (state.user.role === 'staff' && view === 'donor')) return;
       if (!pageLabels[view]) return;
       state.view = view;
       if (view === 'requests' || view === 'overview') refreshRequests();
@@ -557,7 +576,22 @@
     document.querySelectorAll('.nav-button').forEach(function (button) {
       button.addEventListener('click', function () { goTo(button.dataset.view); });
     });
-    loadSharedData();
+    function showLogin() {
+      document.querySelectorAll('.nav-button').forEach(function (b) { b.style.display = 'none'; });
+      document.getElementById('context-label').textContent = 'Secure sign in';
+      content.innerHTML = '<section class="panel" style="max-width:460px;margin:40px auto"><div class="panel-body"><p class="eyebrow">Blood Donor Finder</p><h1>Welcome back</h1><p>Sign in to your donor or hospital staff account.</p><form id="login-form"><div class="form-field"><label for="username">Username</label><input class="form-input" id="username" autocomplete="username" required></div><div class="form-field" style="margin-top:16px"><label for="password">Password</label><input class="form-input" id="password" type="password" autocomplete="current-password" required maxlength="256"></div><p id="login-error" role="alert"></p><button class="button" type="submit">Sign in</button></form><details style="margin-top:24px"><summary>Local demonstration accounts</summary><p>Donor: donor1 or donor2</p><p>Hospital staff: central.staff, south.staff or east.staff</p><p>Demo password: BloodLinkDemo!2026</p><p>These accounts use synthetic records.</p></details></div></section>';
+      document.getElementById('login-form').onsubmit = async function (event) {
+        event.preventDefault();
+        const button = event.currentTarget.querySelector('button');
+        button.disabled = true;
+        try {
+          state.user = await api('/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: document.getElementById('username').value.trim(), password: document.getElementById('password').value }) });
+          await loadSharedData();
+        } catch (error) { document.getElementById('login-error').textContent = error.message; }
+        finally { button.disabled = false; }
+      };
+    }
+    api('/auth/me').then(async function (user) { state.user = user; await loadSharedData(); }).catch(showLogin);
   </script>
 </body>
 </html>

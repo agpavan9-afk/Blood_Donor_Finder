@@ -50,8 +50,9 @@ async function waitForHealth(baseUrl, serverProcess, logs) {
   throw new Error(`Timed out waiting for the test service.\n${logs.join("")}`);
 }
 
+let sessionCookie = '';
 async function jsonRequest(baseUrl, endpoint, options = {}) {
-  const response = await fetch(`${baseUrl}${endpoint}`, options);
+  const response = await fetch(`${baseUrl}${endpoint}`, { ...options, headers: { cookie: sessionCookie, ...options.headers } });
   const body = await response.json();
   return { response, body };
 }
@@ -125,11 +126,24 @@ async function testService() {
   try {
     const health = await waitForHealth(baseUrl, serverProcess, logs);
     assert.deepEqual(health, { status: "ok", database: "sqlite", matcher: "c", syntheticData: true });
+    assert.equal((await jsonRequest(baseUrl, '/api/donors')).response.status, 401);
+    async function login(username) {
+      const result = await jsonRequest(baseUrl, '/api/auth/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ username, password: process.env.DEMO_LOGIN_PASSWORD || 'BloodLinkDemo!2026' }) });
+      assert.equal(result.response.status, 200);
+      sessionCookie = result.response.headers.get('set-cookie').split(';')[0];
+    }
+    await login('donor1');
+    assert.equal((await jsonRequest(baseUrl, '/api/donors')).body.length, 1);
+    assert.equal((await jsonRequest(baseUrl, '/api/donors/D002')).response.status, 403);
+    assert.equal((await jsonRequest(baseUrl, '/api/requests')).response.status, 403);
+    await jsonRequest(baseUrl, '/api/auth/logout', { method: 'POST' });
+    assert.equal((await jsonRequest(baseUrl, '/api/auth/me')).response.status, 401);
+    await login('central.staff');
 
     const hospitals = await jsonRequest(baseUrl, "/api/hospitals");
     const groups = await jsonRequest(baseUrl, "/api/blood-groups");
     const donors = await jsonRequest(baseUrl, "/api/donors");
-    assert.equal(hospitals.body.length, 3);
+    assert.equal(hospitals.body.length, 1);
     assert.equal(groups.body.length, 8);
     assert.equal(donors.body.length, 20);
     assert.ok(donors.body.every((donor) => !("latitude" in donor) && !("longitude" in donor) && !("eta_minutes" in donor)));
@@ -156,6 +170,10 @@ async function testService() {
     });
     assert.equal(created.response.status, 201);
     assert.equal(created.body.status, "pending");
+    await login('south.staff');
+    assert.equal((await jsonRequest(baseUrl, '/api/requests')).body.length, 0);
+    assert.equal((await jsonRequest(baseUrl, `/api/match/${created.body.requestId}`)).response.status, 403);
+    await login('central.staff');
 
     const matched = await jsonRequest(baseUrl, `/api/match/${created.body.requestId}`);
     assert.equal(matched.response.status, 200);

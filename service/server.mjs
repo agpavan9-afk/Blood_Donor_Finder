@@ -1,4 +1,5 @@
 import path from "node:path";
+import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 import { access } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -323,13 +324,49 @@ app.get("/", (request, response) => response.sendFile(path.join(serviceDirectory
 app.get("/api/health", (request, response) => {
   response.json({ status: "ok", database: "sqlite", matcher: "c", syntheticData: true });
 });
+const sessions = new Map();
+const accounts = new Map();
+for (const [username, role, donorRef, hospitalId] of [
+  ["donor1", "donor", "D001", null], ["donor2", "donor", "D002", null],
+  ["central.staff", "staff", null, 1], ["south.staff", "staff", null, 2], ["east.staff", "staff", null, 3]
+]) {
+  const salt = randomBytes(16);
+  accounts.set(username, { username, role, donorRef, hospitalId, salt, hash: scryptSync(process.env.DEMO_LOGIN_PASSWORD || "BloodLinkDemo!2026", salt, 64) });
+}
+app.use('/api', (req, res, next) => {
+  res.setHeader('Cache-Control', 'no-store');
+  if (req.headers.origin && req.headers.origin !== `${req.protocol}://${req.get('host')}`) return res.status(403).json({ error: 'Cross-site request denied.' });
+  req.sessionToken = (req.headers.cookie || '').split(';').map(v => v.trim()).find(v => v.startsWith('bdf_session='))?.slice(12);
+  req.user = sessions.get(req.sessionToken);
+  if (req.user && req.user.expires < Date.now()) { sessions.delete(req.sessionToken); req.user = null; }
+  next();
+});
+app.post('/api/auth/login', (req, res) => {
+  const account = accounts.get(req.body?.username);
+  const password = req.body?.password;
+  if (typeof password !== 'string' || password.length > 256 || !account || !timingSafeEqual(scryptSync(password, account.salt, 64), account.hash)) return res.status(401).json({ error: 'Incorrect username or password.' });
+  sessions.delete(req.sessionToken);
+  const token = randomBytes(32).toString('hex');
+  const user = { username: account.username, role: account.role, donorRef: account.donorRef, hospitalId: account.hospitalId, expires: Date.now() + 28800000 };
+  sessions.set(token, user);
+  res.cookie('bdf_session', token, { httpOnly: true, sameSite: 'strict', secure: req.secure, maxAge: 28800000 });
+  res.json(user);
+});
+app.post('/api/auth/logout', (req, res) => { sessions.delete(req.sessionToken); res.clearCookie('bdf_session'); res.json({ ok: true }); });
+app.use('/api', (req, res, next) => {
+  if (!req.user) return res.status(401).json({ error: 'Please sign in.' });
+  if (req.path === '/auth/me') return res.json(req.user);
+  if (req.user.role === 'donor' && !(/^\/donors(?:\/[^/]+(?:\/availability)?)?$/.test(req.path))) return res.status(403).json({ error: 'Hospital staff access required.' });
+  if (req.user.role === 'donor' && req.path !== '/donors' && req.path.split('/')[2] !== req.user.donorRef) return res.status(403).json({ error: 'You can access only your own profile.' });
+  next();
+});
 app.get("/api/blood-groups", (request, response) => response.json(BLOOD_GROUPS));
-app.get("/api/hospitals", (request, response) => response.json(HOSPITALS));
+app.get("/api/hospitals", (request, response) => response.json(HOSPITALS.filter(h => h.id === request.user.hospitalId)));
 
 app.get("/api/donors", asyncRoute(async (request, response) => {
   const db = await getDatabase();
   const rows = await db.all("SELECT ref, name, blood_group, city, available FROM donor ORDER BY ref");
-  response.json(rows.map(publicDonor));
+  response.json(rows.filter(row => request.user.role === 'staff' || row.ref === request.user.donorRef).map(publicDonor));
 }));
 
 app.get("/api/donors/:ref", asyncRoute(async (request, response) => {
@@ -380,7 +417,7 @@ app.get("/api/requests", asyncRoute(async (request, response) => {
     `SELECT id, hospital_name, blood_group, units_needed, location_city, created_at, status
        FROM hospital_request ORDER BY id DESC LIMIT 100`
   );
-  response.json(rows);
+  response.json(rows.filter(row => row.hospital_name === HOSPITALS.find(h => h.id === request.user.hospitalId)?.name));
 }));
 
 app.post("/api/requests", asyncRoute(async (request, response) => {
@@ -391,6 +428,7 @@ app.post("/api/requests", asyncRoute(async (request, response) => {
     response.status(400).json({ error: "Select a configured hospital." });
     return;
   }
+  if (hospital.id !== request.user.hospitalId) return response.status(403).json({ error: 'This hospital is not assigned to your account.' });
   if (!BLOOD_GROUP_CODE.has(bloodGroup)) {
     response.status(400).json({ error: "Select a valid blood group." });
     return;
@@ -435,6 +473,7 @@ app.get("/api/match/:requestId", asyncRoute(async (request, response) => {
     response.status(404).json({ error: "Request not found." });
     return;
   }
+  if (requestRecord.hospital_name !== HOSPITALS.find(h => h.id === request.user.hospitalId)?.name) return response.status(403).json({ error: 'This request belongs to another hospital.' });
   if (requestRecord.status === "cancelled") {
     response.status(409).json({ error: "A cancelled request cannot be matched." });
     return;
@@ -472,11 +511,12 @@ app.get("/api/match/:requestId", asyncRoute(async (request, response) => {
 
 app.get("/api/stats", asyncRoute(async (request, response) => {
   const db = await getDatabase();
-  const rows = await db.all("SELECT * FROM daily_stats ORDER BY date DESC LIMIT 30");
+  const rows = await db.all("SELECT date(created_at) AS date, COUNT(*) AS requests_created, SUM(status = 'matched') AS matches_made FROM hospital_request WHERE hospital_name = ? GROUP BY date(created_at) ORDER BY date DESC LIMIT 30", HOSPITALS.find(h => h.id === request.user.hospitalId).name);
   response.json(rows);
 }));
 
 app.get("/api/staff/notifications/:staffId", asyncRoute(async (request, response) => {
+  return response.json([]);
   const staffId = parsePositiveId(request.params.staffId);
   if (!staffId) {
     response.status(400).json({ error: "Invalid staff reference." });
