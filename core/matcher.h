@@ -10,7 +10,7 @@ extern "C" {
 
 /* Preliminary ABO/Rh red-cell search groups only. This is not crossmatch logic. */
 typedef enum {
-    BDF_O_NEG = 0, BDF_O_POS, BDF_A_NEG, BDF_A_POS,
+    BDF_INVALID = -1, BDF_O_NEG = 0, BDF_O_POS, BDF_A_NEG, BDF_A_POS,
     BDF_B_NEG, BDF_B_POS, BDF_AB_NEG, BDF_AB_POS
 } BDFBloodGroup;
 
@@ -63,6 +63,9 @@ double bdf_request_priority(int severity_level, double scarcity_score,
                             double scarcity_weight, double waiting_weight);
 
 const char *bdf_blood_group_name(BDFBloodGroup group);
+BDFBloodGroup bdf_parse_blood_group(const char *name);
+int bdf_red_cell_search_compatible(BDFBloodGroup donor, BDFBloodGroup recipient);
+double bdf_distance_km(double lat1, double lon1, double lat2, double lon2);
 
 #ifdef __cplusplus
 }

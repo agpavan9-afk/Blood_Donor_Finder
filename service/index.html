@@ -139,6 +139,20 @@
     .request-layout { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(290px, .8fr); align-items: start; gap: 18px; }
     .form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
     .form-field { display: grid; gap: 6px; }
+    .auth-panel { max-width: 500px; margin: clamp(12px, 5vw, 40px) auto; }
+    .auth-fields { display: grid; gap: 14px; }
+    .auth-nav, .auth-session { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 16px; }
+    .auth-session { justify-content: space-between; margin: 0 0 20px; }
+    .auth-nav a { color: var(--red-dark); }
+    .demo-accounts { margin-top: 20px; }
+    .demo-accounts summary { cursor: pointer; font-weight: 650; }
+    .demo-accounts .table-wrap { margin: 12px 0; }
+    .management-panel { margin-bottom: 16px; }
+    .management-panel summary { cursor: pointer; font-weight: 650; }
+    .management-statuses { display: flex; flex-wrap: wrap; gap: 14px; margin-bottom: 14px; }
+    .management-form { margin-top: 14px; }
+    .management-proposal + .management-proposal { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
+    .request-notification + .request-notification { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); }
     .form-field.full { grid-column: 1 / -1; }
     .form-label { color: #3d4b55; font-size: 11px; font-weight: 600; }
     .form-help { color: #87939b; font-size: 10px; }
@@ -237,11 +251,15 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="3.2"/><path d="M3.5 19a5.5 5.5 0 0 1 11 0M16 5.3a3.2 3.2 0 0 1 0 6.2M17 14.2a5 5 0 0 1 3.5 4.8"/></svg>Donor registry
         </button>
         <button class="nav-button" type="button" data-view="donor">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="3.2"/><path d="M5 20a7 7 0 0 1 14 0M19 5v5M16.5 7.5h5"/></svg>Donor availability
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="3.2"/><path d="M5 20a7 7 0 0 1 14 0M19 5v5M16.5 7.5h5"/></svg>Donor dashboard
         </button>
         <button class="nav-button" type="button" data-view="hospitals">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20.5h16M6.5 20.5V6a2 2 0 0 1 2-2h7a2 2 0 0 1 2 2v14.5M10 8h4M12 6v4M9.5 14h1M13.5 14h1M9.5 17h1M13.5 17h1"/></svg>Hospitals
         </button>
+        <button class="nav-button" type="button" data-view="institution">Institution profile</button>
+        <button class="nav-button" type="button" data-view="notifications" id="request-notification-nav">Request notifications</button>
+        <button class="nav-button" type="button" data-view="inventory">Inventory</button>
+        <button class="nav-button" type="button" data-view="bank-inbox" id="bank-notification-nav">Hospital invitations</button>
       </nav>
       <div class="side-bottom">
         <div class="environment">
@@ -266,6 +284,9 @@
     </div>
   </div>
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <script src="/donor-management.js"></script>
+  <script src="/request-management.js"></script>
+  <script src="/bank-management.js"></script>
   <script>
     const configuredApi = new URLSearchParams(window.location.search).get('api');
     const API = configuredApi || (window.location.protocol === 'file:' ? 'http://127.0.0.1:3000/api' : '/api');
@@ -273,8 +294,8 @@
     const toast = document.getElementById('toast');
     const serviceState = document.getElementById('service-state');
     const serviceLabel = document.getElementById('service-label');
-    const pageLabels = { overview: 'Overview', requests: 'Requests', donors: 'Donor registry', donor: 'Donor availability', hospitals: 'Hospitals' };
-    const state = { view: 'overview', donors: [], hospitals: [], requests: [], search: '', group: 'all', availability: 'all', requestStatus: 'all', selectedDonorRef: '', matchResult: null, matchingRequestId: null };
+    const pageLabels = { overview: 'Overview', requests: 'Requests', donors: 'Donor registry', donor: 'Donor dashboard', hospitals: 'Hospitals', institution: 'Institution profile', notifications: 'Request notifications', inventory: 'Inventory', 'bank-inbox': 'Hospital invitations', admin: 'Admin dashboard' };
+    const state = { view: 'overview', donors: [], hospitals: [], requestId: null, focusDonorRef: null, refreshView: null };
     let toastTimer;
 
     function escapeHtml(value) {
@@ -295,7 +316,7 @@
       const response = await fetch(API + path, options || {});
       const type = response.headers.get('content-type') || '';
       const data = type.includes('application/json') ? await response.json() : null;
-      if (response.status === 401 && state.user && path !== '/auth/login') { state.user = null; state.donors = []; state.requests = []; state.matchResult = null; showLogin(); }
+      if (response.status === 401 && state.user) location.replace(loginPath(state.user.role));
       if (!response.ok) throw new Error(data && data.error ? data.error : 'The service returned an error (' + response.status + ').');
       return data;
     }
@@ -305,9 +326,13 @@
     }
     async function loadSharedData() {
       if (state.user.role === 'donor') {
-        state.donors = await api('/donors');
-        state.selectedDonorRef = state.user.donorRef;
         state.view = 'donor';
+        setService(true);
+        render();
+        return;
+      }
+      if (state.user.role !== 'hospital') {
+        state.view = state.user.role === 'blood-bank' ? 'donors' : state.user.role;
         setService(true);
         render();
         return;
@@ -315,12 +340,10 @@
       const results = await Promise.allSettled([
         api('/donors'),
         api('/hospitals'),
-        api('/requests'),
         api('/health')
       ]);
       if (results[0].status === 'fulfilled') state.donors = Array.isArray(results[0].value) ? results[0].value : [];
       if (results[1].status === 'fulfilled') state.hospitals = Array.isArray(results[1].value) ? results[1].value : [];
-      if (results[2].status === 'fulfilled') state.requests = Array.isArray(results[2].value) ? results[2].value : [];
       setService(results.some(function (result) { return result.status === 'fulfilled'; }));
       render();
     }
@@ -365,57 +388,6 @@
           '<section class="panel" style="margin-top:18px"><div class="panel-head"><div><h2 class="panel-title">Availability overview</h2><p class="panel-subtitle">Based on each record’s current availability flag</p></div></div><div class="panel-body"><div class="availability-summary"><div><div class="availability-line"><span>Marked available</span><strong>' + available + '</strong></div><div class="availability-track" aria-label="' + pct + '% marked available"><div class="availability-fill" style="width:' + pct + '%"></div></div></div><div class="availability-line"><span>Not marked available</span><strong>' + notAvailable + '</strong></div></div></div></section></div>' +
         '</div>';
     }
-    function statusTag(status) {
-      const value = String(status || 'pending').toLowerCase();
-      const safe = ['pending', 'matched', 'cancelled'].includes(value) ? value : 'pending';
-      const label = safe.charAt(0).toUpperCase() + safe.slice(1);
-      return '<span class="status ' + safe + '">' + label + '</span>';
-    }
-    function renderMatchResult() {
-      const result = state.matchResult;
-      if (!result) return '';
-      if (result.error) {
-        return '<div class="match-panel" role="alert"><h3>Matching could not be completed</h3><p>' + escapeHtml(result.error) + '</p></div>';
-      }
-      const matches = Array.isArray(result.matches) ? result.matches : [];
-      const cards = matches.map(function (match, index) {
-        return '<div class="match-card"><strong>' + (index + 1) + '. Candidate ' + escapeHtml(match.donorRef) + '</strong><span>' + escapeHtml(Number(match.distanceKm).toFixed(1)) + ' km · ' + escapeHtml(Number(match.etaMinutes).toFixed(0)) + ' min</span><span>Ranking score ' + escapeHtml(Number(match.score).toFixed(1)) + '</span></div>';
-      }).join('');
-      return '<div class="match-panel" aria-live="polite"><h3>Ranked candidates for request #' + escapeHtml(result.requestId) + '</h3><p>' + (matches.length ? matches.length + ' preliminary candidate' + (matches.length === 1 ? '' : 's') + ' returned by the C matching engine.' : 'No eligible candidate is currently available within the configured limits.') + '</p>' + (cards ? '<div class="match-list">' + cards + '</div>' : '') + '<div class="subtle-alert" style="margin-top:12px">' + escapeHtml(result.notice || 'Clinical eligibility and crossmatch are still required.') + '</div></div>';
-    }
-    function renderRequests() {
-      const rows = state.requests.filter(function (request) {
-        return state.requestStatus === 'all' || request.status === state.requestStatus;
-      }).map(function (request) {
-        const date = request.created_at ? new Date(request.created_at.replace(' ', 'T') + (request.created_at.endsWith('Z') ? '' : 'Z')).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : '—';
-        const matching = Number(state.matchingRequestId) === Number(request.id);
-        const action = request.status === 'cancelled' ? '—' : '<button class="button button-quiet" type="button" data-match-request="' + escapeHtml(request.id) + '"' + (matching ? ' disabled' : '') + '>' + (matching ? 'Matching…' : (request.status === 'matched' ? 'Review matches' : 'Find matches')) + '</button>';
-        return '<tr><td>#' + escapeHtml(request.id) + '</td><td>' + escapeHtml(request.hospital_name) + '</td><td><span class="group-chip">' + escapeHtml(request.blood_group) + '</span></td><td>' + escapeHtml(request.units_needed) + '</td><td>' + statusTag(request.status) + '</td><td>' + escapeHtml(date) + '</td><td>' + action + '</td></tr>';
-      }).join('') || '<tr><td colspan="7" class="table-empty">No requests to show. Create a request to begin.</td></tr>';
-      const hospitalOptions = state.hospitals.map(function (hospital) {
-        return '<option value="' + escapeHtml(hospital.id) + '">' + escapeHtml(hospital.name) + ' · ' + escapeHtml(hospital.city) + '</option>';
-      }).join('');
-      return heading('Request management', 'Hospital requests', 'Record a blood request and review its current status.', '') +
-        '<div class="request-layout"><section class="panel"><div class="panel-head"><div><h2 class="panel-title">Request queue</h2><p class="panel-subtitle">Requests recorded in this pilot service</p></div><label class="visually-hidden" for="request-filter">Filter requests by status</label><select class="field-control" id="request-filter"><option value="all">All statuses</option><option value="pending">Pending</option><option value="matched">Matched</option><option value="cancelled">Cancelled</option></select></div><div class="table-wrap"><table><caption class="visually-hidden">Hospital request queue</caption><thead><tr><th scope="col">Reference</th><th scope="col">Hospital</th><th scope="col">Blood group</th><th scope="col">Units</th><th scope="col">Status</th><th scope="col">Created</th><th scope="col">Action</th></tr></thead><tbody>' + rows + '</tbody></table></div>' + renderMatchResult() + '</section>' +
-        '<section class="panel"><div class="panel-head"><div><h2 class="panel-title">Create request</h2><p class="panel-subtitle">Add a request to the local queue</p></div></div><div class="panel-body"><form id="request-form"><div class="form-grid"><div class="form-field full"><label class="form-label" for="hospital">Hospital location</label><select class="form-input" id="hospital" name="hospital" required><option value="">Select a location</option>' + hospitalOptions + '</select></div><div class="form-field"><label class="form-label" for="blood-group">Blood group</label><select class="form-input" id="blood-group" name="blood_group" required><option value="">Select group</option><option>O-</option><option>O+</option><option>A-</option><option>A+</option><option>B-</option><option>B+</option><option>AB-</option><option>AB+</option></select></div><div class="form-field"><label class="form-label" for="units">Units requested</label><input class="form-input" id="units" name="units_needed" type="number" min="1" max="100" step="1" inputmode="numeric" required></div></div><div class="form-actions"><button class="button" type="submit">Save request</button></div><p class="form-message" id="request-message" role="status" aria-live="polite"></p></form></div></section></div>';
-    }
-    function renderDonors() {
-      const groups = Array.from(new Set(state.donors.map(function (donor) { return donor.blood_group; }).filter(Boolean))).sort();
-      const filtered = state.donors.filter(function (donor) {
-        const search = state.search.toLowerCase();
-        const matchesSearch = !search || [donor.name, donor.ref, donor.city, donor.blood_group].some(function (value) { return String(value || '').toLowerCase().includes(search); });
-        const matchesGroup = state.group === 'all' || donor.blood_group === state.group;
-        const matchesAvailability = state.availability === 'all' || (Number(donor.available) === 1) === (state.availability === 'available');
-        return matchesSearch && matchesGroup && matchesAvailability;
-      });
-      const rows = filtered.map(function (donor) {
-        const isAvailable = Number(donor.available) === 1;
-        return '<tr><td><div class="person-cell"><span class="person-initial" aria-hidden="true">' + escapeHtml(initials(donor.name)) + '</span><div><div class="person-name">' + escapeHtml(donor.name) + '</div><div class="person-ref">Ref ' + escapeHtml(donor.ref) + '</div></div></div></td><td><span class="group-chip">' + escapeHtml(donor.blood_group) + '</span></td><td>' + escapeHtml(donor.city) + '</td><td><span class="status ' + (isAvailable ? 'available' : 'unavailable') + '">' + (isAvailable ? 'Available' : 'Unavailable') + '</span></td></tr>';
-      }).join('') || '<tr><td colspan="4" class="table-empty">No donor records match these filters.</td></tr>';
-      return heading('Directory', 'Donor registry', 'Review the synthetic donor records configured for this local pilot.', '') +
-        '<section class="panel"><div class="toolbar"><label class="visually-hidden" for="donor-search">Search donor records</label><input class="field-control search-control" id="donor-search" type="search" placeholder="Search name, reference or city" value="' + escapeHtml(state.search) + '"><label class="visually-hidden" for="group-filter">Filter by blood group</label><select class="field-control" id="group-filter"><option value="all">All blood groups</option>' + groups.map(function (group) { return '<option value="' + escapeHtml(group) + '"' + (state.group === group ? ' selected' : '') + '>' + escapeHtml(group) + '</option>'; }).join('') + '</select><label class="visually-hidden" for="availability-filter">Filter by availability</label><select class="field-control" id="availability-filter"><option value="all">All availability</option><option value="available"' + (state.availability === 'available' ? ' selected' : '') + '>Available</option><option value="unavailable"' + (state.availability === 'unavailable' ? ' selected' : '') + '>Unavailable</option></select><span class="form-help">' + filtered.length + ' records</span></div><div class="table-wrap"><table><caption class="visually-hidden">Donor registry</caption><thead><tr><th scope="col">Donor</th><th scope="col">Blood group</th><th scope="col">City</th><th scope="col">Availability</th></tr></thead><tbody>' + rows + '</tbody></table></div></section>' +
-        '<p class="form-help" style="margin-top:12px">Directory values are synthetic sample records. Availability flags do not confirm donation eligibility.</p>';
-    }
     function renderHospitals() {
       const rows = state.hospitals.map(function (hospital) {
         return '<div class="hospital-row"><span class="hospital-icon" aria-hidden="true">' + icons.hospital + '</span><div><div class="hospital-name">' + escapeHtml(hospital.name) + '</div><div class="hospital-location">' + escapeHtml(hospital.city) + '</div></div></div>';
@@ -424,174 +396,198 @@
         '<section class="panel"><div class="panel-head"><div><h2 class="panel-title">Configured locations</h2><p class="panel-subtitle">These locations provide the request destination coordinates.</p></div><span class="form-help">' + state.hospitals.length + ' locations</span></div><div class="hospital-list">' + rows + '</div></section>' +
         '<div class="subtle-alert" style="margin-top:16px">This list is a local configuration sample. Confirm facility details before any operational use.</div>';
     }
-    function renderDonorPortal() {
-      const profiles = state.donors.map(function (donor) {
-        return '<option value="' + escapeHtml(donor.ref) + '"' + (state.selectedDonorRef === donor.ref ? ' selected' : '') + '>' + escapeHtml(donor.ref) + ' · ' + escapeHtml(donor.name) + '</option>';
-      }).join('');
-      const donor = state.donors.find(function (item) { return item.ref === state.selectedDonorRef; });
-      const profilePanel = donor
-        ? '<section class="panel"><div class="panel-head"><div><h2 class="panel-title">Availability setting</h2><p class="panel-subtitle">Sample profile ' + escapeHtml(donor.ref) + '</p></div><span class="status ' + (Number(donor.available) === 1 ? 'available' : 'unavailable') + '">' + (Number(donor.available) === 1 ? 'Available' : 'Unavailable') + '</span></div><div class="panel-body"><div class="request-meta"><div class="meta-row"><span>Name</span><strong>' + escapeHtml(donor.name) + '</strong></div><div class="meta-row"><span>Blood group</span><strong><span class="group-chip">' + escapeHtml(donor.blood_group) + '</span></strong></div><div class="meta-row"><span>City</span><strong>' + escapeHtml(donor.city) + '</strong></div><div class="meta-row"><span>Current setting</span><strong>' + (Number(donor.available) === 1 ? 'Marked available' : 'Not marked available') + '</strong></div></div><div class="form-actions"><button class="button ' + (Number(donor.available) === 1 ? 'button-secondary' : '') + '" type="button" id="toggle-donor-availability" data-ref="' + escapeHtml(donor.ref) + '" data-next="' + (Number(donor.available) === 1 ? '0' : '1') + '">' + (Number(donor.available) === 1 ? 'Mark unavailable' : 'Mark available') + '</button></div></div></section>'
-        : '<section class="panel"><div class="panel-body"><div class="table-empty">Choose a sample profile to view its availability setting.</div></div></section>';
-      return heading('Donor self-service', 'Availability', 'Update the availability flag for a synthetic donor record.', '') +
-        '<div class="request-layout"><section class="panel"><div class="panel-head"><div><h2 class="panel-title">Select sample profile</h2><p class="panel-subtitle">Use a synthetic record to preview the donor view</p></div></div><div class="panel-body"><div class="form-field"><label class="form-label" for="donor-profile">Demo donor profile</label><select class="form-input" id="donor-profile"><option value="">Select a sample profile</option>' + profiles + '</select></div><p class="form-message">This demo selector is not a login or identity check.</p></div></section>' +
-        profilePanel +
-        '<div class="subtle-alert" style="grid-column:1 / -1">Demo only: changes affect a synthetic local record and do not notify a hospital. Availability does not confirm eligibility to donate. Do not enter real donor or patient information.</div></div>';
-    }
     function render() {
       if (!state.user) return;
+      state.refreshView = null;
       document.querySelectorAll('.nav-button').forEach(function (button) {
-        button.hidden = state.user.role === 'donor' ? button.dataset.view !== 'donor' : button.dataset.view === 'donor';
+        button.hidden = !canView(button.dataset.view);
         button.style.display = button.hidden ? 'none' : '';
         if (button.dataset.view === state.view) button.setAttribute('aria-current', 'page');
         else button.removeAttribute('aria-current');
       });
       document.getElementById('context-label').textContent = pageLabels[state.view];
       if (state.view === 'overview') content.innerHTML = renderOverview();
-      if (state.view === 'requests') content.innerHTML = renderRequests();
-      if (state.view === 'donors') content.innerHTML = renderDonors();
-      if (state.view === 'donor') content.innerHTML = renderDonorPortal();
-      if (state.view === 'hospitals') content.innerHTML = renderHospitals();
-      if (state.user.role === 'donor') {
-        const selector = document.getElementById('donor-profile');
-        if (selector) selector.closest('section').remove();
+      if (state.view === 'requests' || state.view === 'notifications') {
+        content.innerHTML = '<div id="request-management"><div class="loading">Loading requests…</div></div>';
+        const section = document.getElementById('request-management');
+        const requests = window.createRequestManagement({ api, escapeHtml, heading, showToast });
+        if (state.view === 'notifications') state.refreshView = requests.showInbox(section, setUnread);
+        else state.refreshView = requests.showInstitution(section, state.user, state.requestId,
+          function (id) { state.requestId = id; },
+          function (ref) { state.focusDonorRef = ref; goTo('donors'); });
       }
-      content.insertAdjacentHTML('afterbegin', '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:20px"><span>Signed in as ' + escapeHtml(state.user.username) + '</span><button class="button button-secondary" id="logout">Sign out</button></div>');
-      document.getElementById('logout').onclick = async function () { await api('/auth/logout', { method: 'POST' }); location.reload(); };
+      if (state.view === 'inventory' || state.view === 'bank-inbox') {
+        content.innerHTML = '<div id="bank-management"><div class="loading">Loading Blood Bank workspace…</div></div>';
+        const bank = window.createBankManagement({ api, escapeHtml, heading, showToast });
+        state.refreshView = bank.show(document.getElementById('bank-management'), state.view, setBankUnread);
+      }
+      if (['donors', 'donor', 'institution'].includes(state.view)) {
+        content.innerHTML = '<div id="donor-management"><div class="loading">Loading workspace…</div></div>';
+        window.createDonorManagement({ api, escapeHtml, heading, showToast }).show(
+          document.getElementById('donor-management'), state.view, state.user, state.focusDonorRef
+        );
+        state.focusDonorRef = null;
+      }
+      if (state.view === 'hospitals') content.innerHTML = renderHospitals();
+      if (state.view === 'admin') {
+        content.innerHTML = heading('', pageLabels[state.view], 'You are signed in to your account.', '');
+      }
+      content.insertAdjacentHTML('afterbegin', '<div class="auth-session"><span>Signed in as ' + escapeHtml(state.user.username) + '</span><button class="button button-secondary" id="logout">Sign out</button></div>');
+      document.getElementById('logout').onclick = async function () {
+        try {
+          await api('/auth/logout', { method: 'POST' });
+          location.replace(loginPath(state.user.role));
+        } catch (error) { showToast(error.message); }
+      };
       bindViewEvents();
     }
+    function canView(view) {
+      if (!state.user) return false;
+      if (state.user.role === 'hospital') return ['overview', 'requests', 'donors', 'hospitals', 'institution'].includes(view);
+      if (state.user.role === 'blood-bank') return ['requests', 'donors', 'institution', 'inventory', 'bank-inbox'].includes(view);
+      if (state.user.role === 'donor') return ['donor', 'notifications'].includes(view);
+      return state.user.role === view;
+    }
     function goTo(view) {
-      if (!state.user || (state.user.role === 'donor' && view !== 'donor') || (state.user.role === 'staff' && view === 'donor')) return;
-      if (!pageLabels[view]) return;
+      if (!canView(view)) return;
       state.view = view;
-      if (view === 'requests' || view === 'overview') refreshRequests();
       render();
       document.getElementById('main').focus({ preventScroll: true });
-    }
-    async function refreshRequests() {
-      try {
-        const requests = await api('/requests');
-        state.requests = Array.isArray(requests) ? requests : [];
-        if (state.view === 'requests' || state.view === 'overview') render();
-      } catch (error) {
-        if (state.view === 'requests') showToast('Could not refresh requests: ' + error.message);
-      }
     }
     function bindViewEvents() {
       document.querySelectorAll('[data-go]').forEach(function (button) {
         button.addEventListener('click', function () { goTo(button.dataset.go); });
       });
-      const search = document.getElementById('donor-search');
-      if (search) search.addEventListener('input', function () { state.search = search.value; const start = search.selectionStart; render(); const next = document.getElementById('donor-search'); next.focus(); next.setSelectionRange(start, start); });
-      const groupFilter = document.getElementById('group-filter');
-      if (groupFilter) groupFilter.addEventListener('change', function () { state.group = groupFilter.value; render(); });
-      const availabilityFilter = document.getElementById('availability-filter');
-      if (availabilityFilter) availabilityFilter.addEventListener('change', function () { state.availability = availabilityFilter.value; render(); });
-      const requestFilter = document.getElementById('request-filter');
-      if (requestFilter) {
-        requestFilter.value = state.requestStatus;
-        requestFilter.addEventListener('change', function () { state.requestStatus = requestFilter.value; render(); });
-      }
-      const form = document.getElementById('request-form');
-      if (form) form.addEventListener('submit', submitRequest);
-      document.querySelectorAll('[data-match-request]').forEach(function (button) {
-        button.addEventListener('click', runMatch);
-      });
-      const donorProfile = document.getElementById('donor-profile');
-      if (donorProfile) donorProfile.addEventListener('change', function () { state.selectedDonorRef = donorProfile.value; render(); });
-      const availabilityButton = document.getElementById('toggle-donor-availability');
-      if (availabilityButton) availabilityButton.addEventListener('click', updateDonorAvailability);
     }
-    async function updateDonorAvailability(event) {
-      const button = event.currentTarget;
-      const ref = button.dataset.ref;
-      const nextAvailability = Number(button.dataset.next);
-      button.disabled = true;
-      try {
-        await api('/donors/' + encodeURIComponent(ref) + '/availability', {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ available: nextAvailability })
-        });
-        const donor = state.donors.find(function (item) { return item.ref === ref; });
-        if (donor) donor.available = nextAvailability;
-        render();
-        showToast('Sample availability updated.');
-      } catch (error) {
-        button.disabled = false;
-        showToast('Could not update availability: ' + error.message);
-      }
+    function setUnread(count) {
+      document.getElementById('request-notification-nav').textContent = 'Request notifications' + (count ? ' (' + count + ')' : '');
     }
-    async function runMatch(event) {
-      const requestId = Number(event.currentTarget.dataset.matchRequest);
-      if (!Number.isInteger(requestId) || requestId < 1) return;
-      state.matchingRequestId = requestId;
-      state.matchResult = null;
-      render();
-      try {
-        state.matchResult = await api('/match/' + encodeURIComponent(requestId));
-        await refreshRequests();
-        showToast(state.matchResult.matches.length ? 'Ranked candidates are ready.' : 'No current candidates found.');
-      } catch (error) {
-        state.matchResult = { requestId: requestId, error: error.message };
-      } finally {
-        state.matchingRequestId = null;
-        render();
-      }
+    function setBankUnread(count) {
+      document.getElementById('bank-notification-nav').textContent = 'Hospital invitations' + (count ? ' (' + count + ')' : '');
     }
-    async function submitRequest(event) {
-      event.preventDefault();
-      const form = event.currentTarget;
-      const message = document.getElementById('request-message');
-      const submit = form.querySelector('button[type="submit"]');
-      const hospital = state.hospitals.find(function (item) { return String(item.id) === form.elements.hospital.value; });
-      if (!hospital) {
-        message.textContent = 'Select a configured hospital location.';
-        message.className = 'form-message error';
-        return;
-      }
-      const body = {
-        hospital_id: hospital.id,
-        blood_group: form.elements.blood_group.value,
-        units_needed: Number(form.elements.units_needed.value)
-      };
-      submit.disabled = true;
-      submit.textContent = 'Saving…';
-      message.textContent = '';
-      message.className = 'form-message';
+    async function refreshWorkspace() {
+      if (document.hidden || !state.user) return;
       try {
-        const result = await api('/requests', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-        message.textContent = 'Request #' + result.requestId + ' saved to the local queue.';
-        message.className = 'form-message success';
-        form.reset();
-        await refreshRequests();
-        showToast('Request saved.');
-      } catch (error) {
-        message.textContent = error.message;
-        message.className = 'form-message error';
-      } finally {
-        submit.disabled = false;
-        submit.textContent = 'Save request';
-      }
+        if (state.refreshView) await state.refreshView();
+        if (state.user.role === 'donor' && state.view !== 'notifications') setUnread((await api('/request-notifications?summary=1')).unread);
+        if (state.user.role === 'blood-bank' && state.view !== 'bank-inbox') setBankUnread((await api('/bank/notifications?summary=1')).unread);
+      } catch { /* Keep the current view during a background refresh failure. */ }
     }
     document.querySelectorAll('.nav-button').forEach(function (button) {
       button.addEventListener('click', function () { goTo(button.dataset.view); });
     });
-    function showLogin() {
-      document.querySelectorAll('.nav-button').forEach(function (b) { b.style.display = 'none'; });
-      document.getElementById('context-label').textContent = 'Secure sign in';
-      content.innerHTML = '<section class="panel" style="max-width:460px;margin:40px auto"><div class="panel-body"><p class="eyebrow">Blood Donor Finder</p><h1>Welcome back</h1><p>Sign in to your donor or hospital staff account.</p><form id="login-form"><div class="form-field"><label for="username">Username</label><input class="form-input" id="username" autocomplete="username" required></div><div class="form-field" style="margin-top:16px"><label for="password">Password</label><input class="form-input" id="password" type="password" autocomplete="current-password" required maxlength="256"></div><p id="login-error" role="alert"></p><button class="button" type="submit">Sign in</button></form><details style="margin-top:24px"><summary>Local demonstration accounts</summary><p>Donor: donor1 or donor2</p><p>Hospital staff: central.staff, south.staff or east.staff</p><p>Demo password: BloodLinkDemo!2026</p><p>These accounts use synthetic records.</p></details></div></section>';
-      document.getElementById('login-form').onsubmit = async function (event) {
+    function loginPath(role) {
+      return role === 'donor' ? '/login/donor' : '/login/organization';
+    }
+    function authField(id, label, attributes) {
+      return '<div class="form-field"><label class="form-label" for="' + id + '">' + label +
+        '</label><input class="form-input" id="' + id + '" name="' + id + '" required ' + attributes + '></div>';
+    }
+    function authPost(path, values) {
+      return api(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(values) });
+    }
+    function credentialsTable(title, accounts) {
+      const rows = accounts.map(function (account) {
+        return '<tr><td>' + escapeHtml(account.username) + '</td><td>' +
+          escapeHtml(account.password || 'Not displayed') + '</td></tr>';
+      }).join('');
+      return '<div class="table-wrap"><table><caption>' + title +
+        '</caption><thead><tr><th scope="col">Username</th><th scope="col">Demo password</th></tr></thead><tbody>' +
+        (rows || '<tr><td colspan="2">No demo accounts</td></tr>') + '</tbody></table></div>';
+    }
+    async function addDemoAccounts(portal) {
+      try {
+        const config = await api('/auth/config');
+        setService(true);
+        if (!config.demoMode) return;
+        document.getElementById('demo-slot').innerHTML =
+          '<details class="demo-accounts" id="demo-accounts"><summary>Local demonstration accounts</summary>' +
+          '<div id="demo-tables" aria-live="polite"></div><button class="link-button" id="refresh-demo" type="button">Refresh accounts</button></details>';
+        const panel = document.getElementById('demo-accounts');
+        const tables = document.getElementById('demo-tables');
+        const refresh = document.getElementById('refresh-demo');
+        const load = async function () {
+          if (refresh.disabled) return;
+          refresh.disabled = true;
+          tables.textContent = 'Loading accounts…';
+          try {
+            const accounts = await api('/auth/demo-accounts?portal=' + portal);
+            const sections = portal === 'donor' ? [['donor', 'Donor']] : [['hospital', 'Hospital'], ['blood-bank', 'Blood Bank']];
+            tables.innerHTML = sections.map(function (section) {
+              return credentialsTable(section[1], accounts.filter(function (account) { return account.role === section[0]; }));
+            }).join('');
+          } catch (error) { tables.textContent = error.message; }
+          finally { refresh.disabled = false; }
+        };
+        panel.addEventListener('toggle', function () { if (panel.open) load(); });
+        refresh.onclick = load;
+      } catch { setService(false); }
+    }
+    function showAuthPage() {
+      document.querySelectorAll('.nav-button').forEach(function (button) { button.style.display = 'none'; });
+      const registration = location.pathname === '/register/donor';
+      const portal = location.pathname === '/login/organization' ? 'organization' : 'donor';
+      const title = registration ? 'Register as a donor' : portal === 'donor' ? 'Donor login' : 'Hospital and Blood Bank login';
+      document.getElementById('context-label').textContent = title;
+      const username = authField('username', 'Username', 'autocomplete="username" maxlength="32"');
+      const password = authField('password', 'Password', 'type="password" ' +
+        (registration ? 'autocomplete="new-password" minlength="12" ' : 'autocomplete="current-password" ') + 'maxlength="128"');
+      const profile = registration
+        ? authField('name', 'Full name', 'autocomplete="name" maxlength="100"') +
+          authField('city', 'City', 'autocomplete="address-level2" maxlength="80"') +
+          authField('birth_date', 'Date of birth', 'type="date" autocomplete="bday"') +
+          '<label class="form-field"><span class="form-label">Gender</span><select class="form-input" name="gender" required><option value="">Select</option><option value="male">Male</option><option value="female">Female</option></select></label>' +
+          '<div class="form-field"><label class="form-label" for="registration-blood-group">Blood group</label>' +
+          '<select class="form-input" id="registration-blood-group" name="blood_group" required>' +
+          '<option value="">Select group</option><option>O-</option><option>O+</option><option>A-</option><option>A+</option><option>B-</option><option>B+</option><option>AB-</option><option>AB+</option></select></div>'
+        : '';
+      const opposite = portal === 'donor' ? '<a href="/login/organization">Hospital and Blood Bank login</a>'
+        : '<a href="/login/donor">Donor login</a>';
+      const navigation = registration ? '<a href="/login/donor">Back to donor login</a>' : opposite +
+        (portal === 'donor' ? '<a href="/register/donor">Create a donor account</a>' : '');
+      const registered = !registration && new URLSearchParams(location.search).has('registered');
+      content.innerHTML = '<section class="panel auth-panel"><div class="panel-body"><p class="eyebrow">Blood Donor Finder</p><h1>' +
+        title + '</h1>' + (registered ? '<p role="status">Donor account created. Sign in to continue.</p>' : '') +
+        '<form id="auth-form"><div class="auth-fields">' + username + password + profile + '</div>' +
+        '<p class="form-message error" id="auth-error" role="alert"></p><button class="button" type="submit">' +
+        (registration ? 'Create account' : 'Sign in') + '</button></form><div id="demo-slot"></div><nav class="auth-nav" aria-label="Account pages">' +
+        navigation + '</nav></div></section>';
+      document.getElementById('auth-form').onsubmit = async function (event) {
         event.preventDefault();
-        const button = event.currentTarget.querySelector('button');
+        const form = event.currentTarget;
+        const button = form.querySelector('button');
+        const errorText = document.getElementById('auth-error');
+        errorText.textContent = '';
         button.disabled = true;
         try {
-          state.user = await api('/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: document.getElementById('username').value.trim(), password: document.getElementById('password').value }) });
-          await loadSharedData();
-        } catch (error) { document.getElementById('login-error').textContent = error.message; }
+          const values = Object.fromEntries(new FormData(form));
+          if (registration) {
+            await authPost('/auth/register', values);
+            location.assign('/login/donor?registered=1');
+          } else {
+            const user = await authPost('/auth/login', { ...values, username: values.username.trim(), portal });
+            location.assign(user.dashboard);
+          }
+        } catch (error) { errorText.textContent = error.message; }
         finally { button.disabled = false; }
       };
+      if (registration) api('/health').then(function () { setService(true); }).catch(function () { setService(false); });
+      else addDemoAccounts(portal);
     }
-    api('/auth/me').then(async function (user) { state.user = user; await loadSharedData(); }).catch(showLogin);
+
+    if (location.pathname.startsWith('/dashboard/')) {
+      api('/auth/me').then(async function (user) {
+        state.user = user;
+        await loadSharedData();
+        refreshWorkspace();
+        setInterval(refreshWorkspace, 20000);
+      }).catch(function (error) {
+        setService(false);
+        content.textContent = error.message;
+      });
+    } else {
+      showAuthPage();
+    }
   </script>
 </body>
 </html>

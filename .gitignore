@@ -3,6 +3,7 @@ blood_donor_finder.exe
 *.o
 *.obj
 *.exe
+/core/bdf_auth_cli
 
 # Node modules
 node_modules/
@@ -12,7 +13,8 @@ node_modules/
 
 # Environment files
 .env
-.env.local
+.env.*
+!.env.example
 
 # IDE/editor folders
 .vscode/

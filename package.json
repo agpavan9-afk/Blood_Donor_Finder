@@ -6,7 +6,9 @@
   "type": "module",
   "scripts": {
     "build:c": "node scripts/build-c.mjs",
-    "check": "node --check service/server.mjs && node --check scripts/build-c.mjs && node --check scripts/test.mjs",
+    "check": "node --check service/server.mjs && node --check service/database.mjs && node --check service/auth.mjs && node --check service/auth-engine.mjs && node --check service/donors.mjs && node --check service/donor-management.js && node --check service/requests.mjs && node --check service/request-management.js && node --check service/banks.mjs && node --check service/bank-management.js && node --check scripts/database.mjs && node --check scripts/build-c.mjs && node --check scripts/test.mjs",
+    "db:migrate": "node scripts/database.mjs migrate",
+    "db:seed": "node scripts/database.mjs seed",
     "start": "node service/server.mjs",
     "test": "npm run build:c && node scripts/test.mjs"
   },
@@ -16,7 +18,6 @@
   },
   "dependencies": {
     "express": "^4.19.2",
-    "sqlite": "^5.0.2",
-    "sqlite3": "^6.0.1"
+    "pg": "^8.23.1"
   }
 }

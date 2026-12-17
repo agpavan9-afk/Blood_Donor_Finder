@@ -2,6 +2,7 @@
 
 #include <math.h>
 #include <stdlib.h>
+#include <string.h>
 
 typedef struct {
     size_t candidate_index;
@@ -20,6 +21,12 @@ const char *bdf_blood_group_name(BDFBloodGroup group) {
     return valid_group(group) ? names[(int)group] : "INVALID";
 }
 
+BDFBloodGroup bdf_parse_blood_group(const char *name) {
+    for (int group = BDF_O_NEG; group <= BDF_AB_POS; group++)
+        if (!strcmp(name, bdf_blood_group_name((BDFBloodGroup)group))) return (BDFBloodGroup)group;
+    return BDF_INVALID;
+}
+
 static int abo(BDFBloodGroup g) {
     if (g == BDF_O_NEG || g == BDF_O_POS) return 0;
     if (g == BDF_A_NEG || g == BDF_A_POS) return 1;
@@ -28,7 +35,8 @@ static int abo(BDFBloodGroup g) {
 }
 
 /* Preliminary red-cell ABO/Rh compatibility; final compatibility belongs to the blood centre. */
-static int red_cell_search_compatible(BDFBloodGroup donor, BDFBloodGroup recipient) {
+int bdf_red_cell_search_compatible(BDFBloodGroup donor, BDFBloodGroup recipient) {
+    if (!valid_group(donor) || !valid_group(recipient)) return 0;
     int d = abo(donor), r = abo(recipient);
     int donor_rh_negative = ((int)donor % 2) == 0;
     int recipient_rh_negative = ((int)recipient % 2) == 0;
@@ -38,7 +46,7 @@ static int red_cell_search_compatible(BDFBloodGroup donor, BDFBloodGroup recipie
 
 static double to_radians(double degrees) { return degrees * 0.017453292519943295; }
 
-static double distance_km(double lat1, double lon1, double lat2, double lon2) {
+double bdf_distance_km(double lat1, double lon1, double lat2, double lon2) {
     double p1 = to_radians(lat1), p2 = to_radians(lat2);
     double dp = p2 - p1, dl = to_radians(lon2 - lon1);
     double a = sin(dp / 2.0) * sin(dp / 2.0) + cos(p1) * cos(p2) * sin(dl / 2.0) * sin(dl / 2.0);
@@ -129,7 +137,7 @@ static void search_tree(Search *s, size_t node_index) {
     const KDNode *node = &s->nodes[node_index];
     const BDFDonorCandidate *d = &s->candidates[node->candidate_index];
     const BDFMatchRequest *r = s->request;
-    double km = distance_km(r->latitude, r->longitude, d->latitude, d->longitude);
+    double km = bdf_distance_km(r->latitude, r->longitude, d->latitude, d->longitude);
     double consent_age = (double)r->now_epoch - (double)d->consent_checked_at;
     double availability_age = (double)r->now_epoch - (double)d->availability_checked_at;
     double eta_age = (double)r->now_epoch - (double)d->eta_checked_at;
@@ -137,7 +145,7 @@ static void search_tree(Search *s, size_t node_index) {
     int consent_fresh = consent_age >= 0.0 && consent_age <= (double)r->max_consent_age_seconds;
     int eta_fresh = eta_age >= 0.0 && eta_age <= (double)r->max_eta_age_seconds;
     if (d->profile_active == 1 && d->consent_current == 1 && consent_fresh && d->available == 1 && d->blood_group_verified == 1 &&
-        state_fresh && eta_fresh && red_cell_search_compatible(d->blood_group, r->requested_group) &&
+        state_fresh && eta_fresh && bdf_red_cell_search_compatible(d->blood_group, r->requested_group) &&
         km <= r->radius_km && d->eta_minutes <= r->max_eta_minutes) {
         double proximity = 1.0 - km / r->radius_km;
         double eta_score = 1.0 - d->eta_minutes / r->max_eta_minutes;

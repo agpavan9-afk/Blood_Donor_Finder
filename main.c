@@ -30,8 +30,6 @@
 #include "core/rbtree.h"
 #include "core/skiplist.h"
 
-/* MinGW's scanf does not handle %llu; use SCNu64 from inttypes.h. */
-
 /* ================================================================== */
 /*  Constants                                                         */
 /* ================================================================== */
@@ -152,6 +150,32 @@ static int blood_code(const char *s) {
 static void clear_input(void) {
     int c;
     while ((c = getchar()) != '\n' && c != EOF);
+}
+
+static int read_donor_id(uint64_t *id) {
+    int ch;
+    do { ch = getchar(); } while (isspace(ch));
+    if (ch == '+') ch = getchar();
+
+    uint64_t value = 0;
+    int has_digits = 0;
+    for (; ch >= '0' && ch <= '9'; ch = getchar()) {
+        unsigned int digit = (unsigned int)(ch - '0');
+        if (value > (UINT64_MAX - digit) / 10) {
+            clear_input();
+            return 0;
+        }
+        value = value * 10 + digit;
+        has_digits = 1;
+    }
+    if (ch != EOF && !isspace(ch)) {
+        clear_input();
+        return 0;
+    }
+    if (ch != EOF) ungetc(ch, stdin);
+    if (!has_digits) return 0;
+    *id = value;
+    return 1;
 }
 
 /* ================================================================== */
@@ -529,7 +553,7 @@ static void register_donor(void) {
     printf("\n  === REGISTER NEW DONOR ===\n\n");
     printf("  Donor ID (numeric): ");
     uint64_t id;
-    if (scanf("%llu", (unsigned long long *)&id) != 1) return;
+    if (!read_donor_id(&id)) return;
     if (hash_find(id) >= 0) {
         printf("  Error: Donor ID %llu already exists.\n", (unsigned long long)id);
         return;
@@ -594,7 +618,7 @@ static void register_donor(void) {
 static void toggle_availability(void) {
     uint64_t id;
     printf("\n  Donor ID: ");
-    if (scanf("%llu", (unsigned long long *)&id) != 1) return;
+    if (!read_donor_id(&id)) return;
     int idx = hash_find(id);
     if (idx < 0) { printf("  Donor not found.\n"); return; }
     donors[idx].available = !donors[idx].available;
@@ -773,7 +797,7 @@ static void graph_demo(void) {
 static void delete_donor(void) {
     uint64_t id;
     printf("\n  Donor ID to remove: ");
-    if (scanf("%llu", (unsigned long long *)&id) != 1) return;
+    if (!read_donor_id(&id)) return;
     int idx = hash_find(id);
     if (idx < 0) { printf("  Donor not found.\n"); return; }
 
@@ -801,7 +825,7 @@ static void delete_donor(void) {
 static void search_donor(void) {
     uint64_t id;
     printf("\n  Donor ID to search: ");
-    if (scanf("%llu", (unsigned long long *)&id) != 1) return;
+    if (!read_donor_id(&id)) return;
 
     printf("\n  --- Hash Table Lookup (O(1) average) ---\n");
     int idx = hash_find(id);
