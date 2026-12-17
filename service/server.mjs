@@ -10,6 +10,7 @@ import { installAuth } from "./auth.mjs";
 import { authBinary, runAuth } from "./auth-engine.mjs";
 import { installDonors } from "./donors.mjs";
 import { installRequests } from "./requests.mjs";
+import { installAdmin } from "./admin.mjs";
 
 let database;
 try {
@@ -170,11 +171,11 @@ app.use(express.json({ limit: "32kb", strict: true }));
 app.use((request, response, next) => {
   response.setHeader("X-Content-Type-Options", "nosniff");
   response.setHeader("X-Frame-Options", "DENY");
-  response.setHeader("Referrer-Policy", "no-referrer");
+  response.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
   response.setHeader("Permissions-Policy", "geolocation=(), camera=(), microphone=()");
   response.setHeader(
     "Content-Security-Policy",
-    "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self' http://127.0.0.1:* http://localhost:*"
+    "default-src 'self'; img-src 'self' data: https://tile.openstreetmap.org; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self' http://127.0.0.1:* http://localhost:*"
   );
   next();
 });
@@ -200,6 +201,11 @@ app.get("/api/health", (request, response) => {
 app.get("/donor-management.js", (request, response) => response.sendFile(path.join(serviceDirectory, "donor-management.js")));
 app.get("/request-management.js", (request, response) => response.sendFile(path.join(serviceDirectory, "request-management.js")));
 app.get("/bank-management.js", (request, response) => response.sendFile(path.join(serviceDirectory, "bank-management.js")));
+app.get("/location-map.js", (request, response) => response.sendFile(path.join(serviceDirectory, "location-map.js")));
+app.get("/admin-management.js", (request, response) => response.sendFile(path.join(serviceDirectory, "admin-management.js")));
+for (const asset of ["leaflet.js", "leaflet.css"]) {
+  app.get("/" + asset, (request, response) => response.sendFile(path.join(projectDirectory, "node_modules", "leaflet", "dist", asset)));
+}
 const { allowed, requirePermission } = installAuth(app, {
   database,
   demoMode: DEMO_MODE,
@@ -210,9 +216,15 @@ const hospitalAccess = requirePermission("hospital");
 const donorProfileAccess = requirePermission("donor-profile", (request) => [request.user.donor_ref, request.params.ref]);
 installDonors(app, { database, requirePermission, asyncRoute, hospitals: HOSPITALS });
 installRequests(app, { database, allowed, requirePermission, asyncRoute, hospitals: HOSPITALS, runMatcher, demoMode: DEMO_MODE });
+installAdmin(app, { database, asyncRoute, requirePermission });
 
 app.get("/api/blood-groups", hospitalAccess, (request, response) => response.json(BLOOD_GROUPS));
-app.get("/api/hospitals", hospitalAccess, (request, response) => response.json(HOSPITALS.filter(h => h.id === request.user.hospital_id)));
+app.get("/api/hospitals", hospitalAccess, asyncRoute(async (request, response) => {
+  const { rows: [account] } = await database.query(`
+    SELECT id, institution_name AS name, institution_address AS city, institution_latitude AS latitude,
+           institution_longitude AS longitude FROM account WHERE id = $1`, [request.user.id]);
+  response.json(account.name ? [account] : HOSPITALS.filter((hospital) => hospital.id === request.user.hospital_id));
+}));
 
 app.get("/api/donors", requirePermission("directory"), asyncRoute(async (request, response) => {
   const { rows } = await database.query(`
@@ -289,7 +301,7 @@ app.use((error, request, response, next) => {
 
 try {
   await access(authBinary);
-  await database.query("SELECT 1 FROM account_session CROSS JOIN bank_stock_transaction LIMIT 0");
+  await database.query("SELECT 1 FROM account_session CROSS JOIN contribution_annotation LIMIT 0");
 } catch (error) {
   const message = error.code === "ENOENT" ? "Build the C authentication helper with npm run build:c" : error.code === "42P01"
     ? "PostgreSQL schema is missing. Run npm run db:migrate and npm run db:seed"

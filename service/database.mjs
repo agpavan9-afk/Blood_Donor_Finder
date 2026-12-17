@@ -15,6 +15,10 @@ export function loadLocalEnvironment() {
 }
 
 export function logDatabaseError(message, error) {
+  if (error?.code === "ENOTFOUND" || error?.code === "EAI_AGAIN") {
+    console.error(`PostgreSQL hostname lookup failed (${error.code}). Check the network and copy the current connection string for the intended branch and database from Neon Console → Connect into .env. A DATABASE_URL set in PowerShell takes precedence.`);
+    return;
+  }
   const code = typeof error?.code === "string" && /^[A-Z0-9_]{2,40}$/.test(error.code) ? ` (${error.code})` : "";
   console.error(`${message}${code}.`);
 }

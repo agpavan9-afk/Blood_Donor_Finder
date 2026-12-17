@@ -92,7 +92,7 @@ window.createDonorManagement = function ({ api, escapeHtml: esc, heading, showTo
     }).join(""));
   }
 
-  function details(row, staff) {
+  function details(row, staff, admin) {
     const statuses = '<div class="management-statuses">' + status(row.available ? "Available" : "Unavailable", row.available === 1) +
       status(row.verified ? "Verified" : "Unverified", row.verified) + pill(row) + "</div>";
     const eligibilityNotes = row.reasons.map((reason) => "<li>" + esc(reasons[reason]) + "</li>").join("");
@@ -111,8 +111,8 @@ window.createDonorManagement = function ({ api, escapeHtml: esc, heading, showTo
         '">' + (row.verified ? "Mark unverified" : "Mark verified") + "</button></div>" +
         form("restriction", field("reason", row.medical_restriction, { label: "Medical restriction reason" }), "Save restriction") +
         '<button type="button" class="link-button" data-remove-restriction>Remove restriction</button>', true) +
-        panel("Propose profile changes", form("proposal", profileFields([...identity, ...contacts], row), "Send proposal"), true) +
-        panel("Deactivate donor", '<p>Deactivation blocks sign-in and retains donation history.</p><button class="button button-secondary" type="button" data-deactivate>Deactivate donor</button>', true)
+        (admin ? "" : panel("Propose profile changes", form("proposal", profileFields([...identity, ...contacts], row), "Send proposal"), true) +
+          panel("Deactivate donor", '<p>Deactivation blocks sign-in and retains donation history.</p><button class="button button-secondary" type="button" data-deactivate>Deactivate donor</button>', true))
       : panel("Edit contact details", form("contact", profileFields(contacts, row), "Save contact details"), true) + passwordForm();
     return profile + proposals(row, staff) + controls + history(row, staff);
   }
@@ -136,6 +136,7 @@ window.createDonorManagement = function ({ api, escapeHtml: esc, heading, showTo
   }
 
   async function show(container, page, user, initialRef = null) {
+    const admin = page === "admin-donor";
     const staff = page !== "donor";
     let selected = staff ? initialRef || "" : user.donorRef;
     let filters = { q: "", group: "", available: "" };
@@ -149,7 +150,7 @@ window.createDonorManagement = function ({ api, escapeHtml: esc, heading, showTo
       } else if (selected) {
         row = await api(detailsUrl(selected));
         container.innerHTML = heading(staff ? "Donor maintenance" : "Donor self-service", staff ? "Donor profile" : "Donor dashboard",
-          "Profile, eligibility and donation history", staff ? '<button class="button button-secondary" type="button" data-back>Back to register</button>' : "") + details(row, staff);
+          "Profile, eligibility and donation history", staff && !admin ? '<button class="button button-secondary" type="button" data-back>Back to register</button>' : "") + details(row, staff, admin);
       } else {
         const rows = await api(root + "?q=" + encodeURIComponent(filters.q));
         container.innerHTML = heading("Donor maintenance", "Donor registry", "Search and maintain the shared donor register.", "") + register(rows, filters);
@@ -229,5 +230,5 @@ window.createDonorManagement = function ({ api, escapeHtml: esc, heading, showTo
     try { await refresh(); }
     catch (error) { container.textContent = error.message; }
   }
-  return { show };
+  return { show, field, profileFields };
 };

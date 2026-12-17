@@ -53,11 +53,14 @@ window.createRequestManagement = function ({ api, escapeHtml: esc, heading, show
       "No requests in this group."));
   }
 
-  function requestDetails(row, matches, banks, isBank) {
+  function requestDetails(row, matches, banks, isBank, admin) {
     const contributions = table(["Contributor", "Source", "Actual group", "Units", "Contribution date", "Donation record"], row.contributions.map((entry) =>
       '<tr><td>' + text(entry.name) + (entry.donor_ref ? ' · ' + text(entry.donor_ref) : '') + '</td><td>' +
       (entry.source_kind === "blood-bank" ? "Blood Bank" : "Donor") + '</td><td>' + text(entry.actual_blood_group) + '</td><td>' +
-      text(entry.units) + '</td><td>' + date(entry.donation_date) + '</td><td>' + text(entry.donation_id) + '</td></tr>').join(""),
+      text(entry.units) + '</td><td>' + date(entry.donation_date) + '</td><td>' + text(entry.donation_id) +
+      (entry.annotations || []).map((note) => '<p class="form-help">' + text(note.reason) + ' · ' + text(note.actor) + '</p>').join("") +
+      (admin ? '<form data-contribution-note="' + esc(entry.id) + '"><label>Audit note<input class="form-input" name="reason" maxlength="240" required></label>' +
+        '<button class="button button-secondary" type="submit">Record note</button><p data-request-error role="alert"></p></form>' : "") + '</td></tr>').join(""),
     "No contributions recorded.");
     const responses = table(["Donor", "Invitation", "Response", "Responded"], row.responses.map((entry) =>
       '<tr><td>' + text(entry.name) + ' · ' + text(entry.donor_ref) + '</td><td>' + (entry.targeted_at ? date(entry.targeted_at) : 'General') +
@@ -91,8 +94,8 @@ window.createRequestManagement = function ({ api, escapeHtml: esc, heading, show
         text(title(row.urgency)) + '</span><span>' + progress(row) + ' units</span><span>' + text(row.remaining_units) + ' remaining</span></div>' +
         '<p class="form-help">Requested by ' + text(row.requester_name || row.hospital_name) + ' · ' + date(row.created_at) + '</p>' +
         (row.legacy_status === "matched" ? '<p class="form-help">Legacy shortlist recorded. Contributions are listed below.</p>' : "")) +
-      (row.status === "pending" ? panel("Donor recommendations", button("Find donors", "data-rank") + ranked) : "") +
-      (!isBank && row.status === "pending" ? panel("Blood Bank recommendations", button("Find Blood Banks", "data-rank-banks") + bankRankings) : "") +
+      (!admin && row.status === "pending" ? panel("Donor recommendations", button("Find donors", "data-rank") + ranked + '<div data-donor-map></div>') : "") +
+      (!admin && !isBank && row.status === "pending" ? panel("Blood Bank recommendations", button("Find Blood Banks", "data-rank-banks") + bankRankings + '<div data-bank-map></div>') : "") +
       panel("Contributions", contributions) + panel("Donor responses", responses) +
       (!isBank ? panel("Blood Bank invitations", bankInvitations) : "") +
       (row.status === "pending" ? panel("Edit pending request", requestForm(row, isBank) +
@@ -150,7 +153,8 @@ window.createRequestManagement = function ({ api, escapeHtml: esc, heading, show
     return () => { if (!busy && container.isConnected) return refresh(); };
   }
 
-  function showInstitution(container, user, initial, onSelect, openProfile) {
+  function showInstitution(container, user, initial, onSelect, openProfile, maps) {
+    const admin = user.role === "admin";
     let selected = initial;
     let ranks = null;
     let banks = null;
@@ -170,10 +174,14 @@ window.createRequestManagement = function ({ api, escapeHtml: esc, heading, show
       if (current === previous) return;
       previous = current;
       dirty = false;
-      if (selected) container.innerHTML = requestDetails(data, ranks, banks, user.role === "blood-bank");
+      if (selected) {
+        container.innerHTML = requestDetails(data, ranks, banks, user.role === "blood-bank", admin);
+        if (ranks) maps.recommendations(container.querySelector("[data-donor-map]"), data, ranks.matches);
+        if (banks) maps.recommendations(container.querySelector("[data-bank-map]"), data, banks);
+      }
       else {
         container.innerHTML = heading("Request management", "Blood requests", "Track requests, responses and contributions.", "") +
-          panel("Create request", requestForm(null, user.role === "blood-bank")) +
+          (admin ? "" : panel("Create request", requestForm(null, user.role === "blood-bank"))) +
           requestTable("Pending requests", data.filter((row) => row.status === "pending")) +
           requestTable("Fulfilled requests", data.filter((row) => row.status === "fulfilled")) +
           requestTable("Withdrawn requests", data.filter((row) => row.status === "withdrawn"));
@@ -181,7 +189,7 @@ window.createRequestManagement = function ({ api, escapeHtml: esc, heading, show
     };
     container.addEventListener("input", () => { dirty = true; });
     container.addEventListener("submit", async (event) => {
-      if (!event.target.matches("[data-request-form], [data-bank-invitation]")) return;
+      if (!event.target.matches("[data-request-form], [data-bank-invitation], [data-contribution-note]")) return;
       event.preventDefault();
       if (busy) return;
       const form = event.target;
@@ -192,6 +200,12 @@ window.createRequestManagement = function ({ api, escapeHtml: esc, heading, show
       feedback.textContent = "";
       try {
         const data = Object.fromEntries(new FormData(form));
+        if (form.dataset.contributionNote) {
+          await write(requestUrl(selected) + "/contributions/" + form.dataset.contributionNote + "/annotations", "POST", data);
+          await refresh();
+          showToast("Contribution note recorded.");
+          return;
+        }
         if (form.dataset.bankInvitation) {
           await write(requestUrl(selected) + "/bank-invitations", "POST", { ...data, bank_id: form.dataset.bankInvitation });
           banks = await api(requestUrl(selected) + "/bank-recommendations");

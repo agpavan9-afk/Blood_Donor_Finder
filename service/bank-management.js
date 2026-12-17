@@ -39,12 +39,9 @@ window.createBankManagement = function ({ api, escapeHtml: esc, heading, showToa
       input("Units", "quantity", 'type="number" min="1" max="2147483647" step="1" required') +
       input("Transaction date", "transaction_date", 'type="date" max="' + esc(data.today) + '" required', data.today) +
       input("Reason", "reason", 'required maxlength="240"'), "Record stock adjustment");
-    const location = form("location",
-      input("Latitude (optional)", "latitude", 'type="number" step="any" min="-90" max="90"', data.latitude) +
-      input("Longitude (optional)", "longitude", 'type="number" step="any" min="-180" max="180"', data.longitude), "Save coordinates");
-    return heading("Blood Bank", "Inventory", "Stock and transactions for your Blood Bank.", button("Refresh", "data-bank-refresh")) +
+    return heading("Blood Bank", "Inventory", "Simulated stock and transactions.", button("Refresh", "data-bank-refresh")) +
       '<div class="request-layout">' + panel("Current stock", balances) + panel("Adjust stock", adjustment) + '</div>' +
-      panel("Transaction history", history) + panel("Recommendation coordinates", '<p class="form-help">Optional coordinates allow Hospitals to see the distance to this Blood Bank.</p>' + location);
+      panel("Transaction history", history);
   }
 
   function notification(row) {
@@ -72,14 +69,14 @@ window.createBankManagement = function ({ api, escapeHtml: esc, heading, showToa
       list("Invitation history", data.notifications.filter((row) => !row.can_respond), "No completed, declined or closed invitations.");
   }
 
-  function show(container, view, onUnread) {
+  function show(container, view, onUnread, inventoryRoot = root) {
     const isInbox = view === "bank-inbox";
     const pending = new Map();
     let busy = false;
     let dirty = false;
     let previous = "";
     const refresh = async (force = false) => {
-      const data = await api(root + (isInbox ? "/notifications" : "/inventory"));
+      const data = await api(isInbox ? root + "/notifications" : inventoryRoot + "/inventory");
       if (!container.isConnected) return;
       if (isInbox) onUnread(data.unread);
       const serialized = JSON.stringify(data);
@@ -118,8 +115,7 @@ window.createBankManagement = function ({ api, escapeHtml: esc, heading, showToa
             ...data, submission_key: pending.get(ref).key
           });
           pending.delete(ref);
-        } else if (operation === "adjustment") await write("/inventory/adjustments", "POST", data);
-        else if (operation === "location") await write("/inventory/location", "PUT", data);
+        } else if (operation === "adjustment") await api(inventoryRoot + "/inventory/adjustments", { method: "POST", body: JSON.stringify(data) });
         showToast("Changes saved.");
       }, event.submitter, target.querySelector("[data-bank-error]"));
     });

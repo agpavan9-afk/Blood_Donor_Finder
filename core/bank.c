@@ -26,6 +26,19 @@ static int quantity(const char *text) {
 
 static int same(const char *a, const char *b) { return !strcmp(a, b); }
 
+static int map_distances(void) {
+    char latitude[FIELD_BYTES + 1], longitude[FIELD_BYTES + 1];
+    if (!read_field(latitude) || !read_field(longitude)) return 1;
+    int origin = bdf_coordinate(latitude, 90) && bdf_coordinate(longitude, 180);
+    double lat = strtod(latitude, NULL), lon = strtod(longitude, NULL);
+    while (read_field(latitude)) {
+        if (!read_field(longitude)) return 1;
+        if (!origin || !bdf_coordinate(latitude, 90) || !bdf_coordinate(longitude, 180)) puts("-");
+        else printf("%.3f\n", bdf_distance_km(lat, lon, strtod(latitude, NULL), strtod(longitude, NULL)));
+    }
+    return !feof(stdin);
+}
+
 static int read_inventory(Inventory *stock) {
     char text[FIELD_BYTES + 1];
     for (int g = 0; g < GROUPS; g++) {
@@ -178,6 +191,7 @@ static void movement(char fields[][FIELD_BYTES + 1]) {
 }
 
 int bank_command(const char *command) {
+    if (same(command, "map-distances")) return map_distances();
     if (same(command, "bank-rank")) return bank_rank();
     if (same(command, "bank-options")) return options();
     int move = same(command, "bank-movement"), invite = same(command, "bank-invite");

@@ -11,18 +11,17 @@ Blood Donor Finder is a Bengaluru-focused research and education prototype for s
 - Preliminary ABO/Rh red-cell compatibility and freshness filters.
 - C request-priority calculation for severity, scarcity, and waiting time.
 - A separate C console demonstration of a Red-Black Tree, Skip List, KD-tree, heap, hash table, and Dijkstra graph routing.
-- An Express API, PostgreSQL persistence, audit events, request statistics, and a staff/donor demonstration UI.
-- Opaque donor references in match responses; matching coordinates and donor names are not returned together.
+- Four portals for Donors, Hospitals, Blood Banks, and Admin, with PostgreSQL accounts, requests, stock and audit history.
+- Leaflet maps for the institution directory and recommendations. Donor recommendation pins are rounded to neighborhood precision.
 
 The C engine only creates a technical shortlist. It does not establish donation eligibility, blood-component suitability, crossmatch compatibility, or authorization to contact a donor.
 
 ## Application flow
 
-1. A synthetic donor profile updates its availability flag.
-2. Hospital staff select one of the configured Bengaluru pilot hospitals, a blood group, and the required units.
-3. The server supplies trusted hospital coordinates and current synthetic donor snapshots to the C executable through a tab-separated interface.
-4. The C engine filters and ranks compatible, current, available records by distance and travel-time score.
-5. Staff see opaque candidate references and must still follow an approved clinical verification and outreach process.
+1. A Hospital or Blood Bank creates a blood request for a blood group and quantity.
+2. C screens donor eligibility and compatibility. The matcher ranks candidates with coordinates. Hospitals can also invite Banks with compatible stock.
+3. Donors or Banks contribute to the same request. PostgreSQL transactions update the contribution, request progress, and any related Bank stock together.
+4. The Donor map shows active institutions and offers the current donor can accept. Admin can review accounts, requests, contributions, and ledgers.
 
 ## Requirements
 
@@ -59,19 +58,23 @@ notepad .env
 
 Replace the placeholder value for `DATABASE_URL` with the full connection string from Neon inside the existing quotes, then save `.env`. The app and database commands load `.env` server-side and give PowerShell environment variables precedence. Git ignores `.env`, and the server verifies the PostgreSQL certificate and hostname even when the Console URL contains `sslmode=require`.
 
+Before running the two database commands on shared Neon, obtain the team's authorization, verify the development project, branch and database in **Connect**, and create a backup branch or take a verified backup of the target. Confirm that PowerShell does not override `.env` with a different `DATABASE_URL`.
+
 Run these commands from the repository directory.
 
 ```powershell
-npm ci
-npm run db:migrate
-npm run build:c
-npm run db:seed
-npm start
+npm.cmd ci
+npm.cmd run build:c
+$env:LOCAL_DEMO_MODE = '1'
+cmd.exe /d /c 'npm.cmd run db:check && npm.cmd run db:migrate && npm.cmd run db:seed'
+npm.cmd start
 ```
 
-The migration adds account and session tables alongside the existing donor and request data. The seed adds the repo's 20 synthetic donors by reference. Both commands can be rerun safely, and seeding preserves existing donor and account updates. Once one teammate has initialized the shared database, others can install dependencies, build C, and start their own local server.
+Migration 006 archives the identified legacy demo accounts and revokes their sessions while preserving requests, donations, and inventory history. Rerunning migrations and seeding is safe. An existing non-demo account that uses a requested seed username causes the seed transaction to stop, preserving that account.
 
 Open [http://127.0.0.1:3000](http://127.0.0.1:3000) in your browser.
+
+If a database command reports `ENOTFOUND`, Windows could not resolve the configured hostname. In Neon Console, choose the intended project, branch, database and role in **Connect**, then replace `DATABASE_URL` in the ignored `.env` with the current connection string. If PowerShell has an older process-level value, clear it with `Remove-Item Env:DATABASE_URL -ErrorAction SilentlyContinue` so the script reads `.env`. Verify connectivity with the read-only `npm.cmd run db:check` before migrating. [Neon connection guide](https://neon.com/docs/connect/connect-from-any-app)
 
 ## Run the checks
 
@@ -80,15 +83,22 @@ npm run check
 npm test
 ```
 
-For API integration checks, create a separate `blood_donor_finder_test` database using the same Neon Console database steps. Select the test database and its owner role in **Connect**, turn **Connection pooling** off, and copy the direct connection string into `TEST_DATABASE_URL` in your local `.env`. Run `npm test` again. The test runner creates and removes its own schema in that database and uses it to verify two server instances, concurrent matches, and persistence across an app restart. With `TEST_DATABASE_URL` empty, `npm test` runs the C and browser syntax checks.
+Use a separate TLS-capable PostgreSQL database for integration checks. Set its direct connection string as `TEST_DATABASE_URL` and run `npm.cmd test`. For a private CA, set `NODE_EXTRA_CA_CERTS` to its certificate file before launching Node. The suite creates and removes test schemas and covers upgrades, all four roles, stock and request concurrency, and app restart persistence. With `TEST_DATABASE_URL` empty, the suite runs the C and browser syntax checks.
 
 ## Login accounts
 
 Use `/login/donor` to sign in or register as a donor. New donor accounts start unverified. Use `/login/organization` for Hospital and Blood Bank accounts. Hospitals keep their existing workspaces and request isolation. Blood Bank and Admin have separate sign-in-protected dashboards. Admin can use either login page.
 
-To enable the synthetic accounts and credential tables, set `LOCAL_DEMO_MODE=1` in your ignored `.env`, build C, and run `npm run db:seed`. Start the app with a loopback host such as `127.0.0.1`. The seed preserves the `donor1`, `donor2`, `central.staff`, `south.staff`, and `east.staff` sign-ins and adds `bloodbank.demo` and `admin`. The default synthetic password is `BloodLinkDemo!2026`, and the local demo admin uses `admin`.
+Set `LOCAL_DEMO_MODE=1` and use a loopback host to enable the demo accounts and credential tables. Each seeded account uses `Bengaluru-<username>-26!` as its initial demo password. The demo Admin uses `admin` / `admin` through either sign-in page.
 
-Set `DEMO_LOGIN_PASSWORD` before the initial demo seed if your existing demo uses an override. The credential tables show only known synthetic passwords that still match the saved hashes. An override never appears in the tables. Reseeding preserves existing passwords and restores missing seed accounts.
+| Role | Demo usernames |
+| --- | --- |
+| Hospital (3) | `stjohns`, `manipal`, `baptist` |
+| Blood Bank (3) | `rotaryttk`, `redcross`, `sankalp` |
+| Donor (15) | `aditya`, `ananya`, `rahul`, `sneha`, `karthik`, `nisha`, `arjun`, `meghana`, `vikram`, `priya`, `akash`, `kavya`, `rohan`, `divya`, `nikhil` |
+| Admin (1) | `admin` |
+
+The credential tables verify the known synthetic password against the stored hash and hide it after a password change. Reseeding skips existing stable demo identities, including renamed or deactivated accounts. The scoped seed uses validated donation and inventory operations to create simulated histories and opening stock. In-app notifications stay inside the application.
 
 The C helper validates roles and uses salted PBKDF2-HMAC-SHA-256 with 600,000 iterations. PostgreSQL stores account records and hashed session tokens. HttpOnly SameSite cookies expire after eight hours, and sign-out revokes the session. [Password hashing guidance](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html)
 
@@ -112,10 +122,29 @@ Migration `004` preserves legacy requests and their original shortlist status. A
 
 Blood Bank accounts have an **Inventory** workspace with eight blood groups, manual adjustments, and stock transaction history. **Hospital invitations** shows compatible stock and lets Banks contribute some or all of the invited units. Invitations reserve no stock. The transfer rechecks the current balance and the remaining invitation and request quantities.
 
-Hospitals can invite Blood Banks and individual donors from the same pending request. The history identifies the source, actual blood group, quantity, and contribution date. Banks can add optional coordinates from Inventory for distance ranking. A donor's accepted donation to a Bank credits one unit of the donor's actual group. A Bank transfer consumes stock and creates a request contribution.
+Hospitals can invite Blood Banks and individual donors from the same pending request. The history identifies the source, actual blood group, quantity, and contribution date. Banks can set their location from **Institution profile**. A donor's accepted donation to a Bank credits one unit of the donor's actual group. A Bank transfer consumes stock and creates a request contribution.
 
 Migration `005` starts inventory with zero stock and preserves earlier requests and contributions. Earlier donations are retained without adding historical stock credits.
 
+## Maps and administration
+
+Donors can open **Institution map** from their dashboard, filter Hospitals and Blood Banks or view active compatible offers, and save an address and pin together. Institutions use the same editor. A standalone address edit clears an outdated pin. Maps retain location details and editable coordinate fields during a tile outage. Published site pins and approximate locations are identified in the popups. Basic basemaps use [Leaflet](https://leafletjs.com/examples/quick-start/) and [OpenStreetMap](https://www.openstreetmap.org/copyright) under its [tile usage policy](https://operations.osmfoundation.org/policies/tiles/).
+
+Institution profiles use public contact information. These accounts are academic simulations. The profile and map references are [St. John's](https://www.stjohns.in/brigade-meadows/our-story), [Manipal](https://www.manipalhospitals.com/oldairportroad/contact-us/), [Bangalore Baptist](https://bbh.org.in/contact/), [Rotary Bangalore-TTK](https://www.bmstindia.org/rotary-ttk-blood-bank), [Karnataka Red Cross](https://redcrosskarnataka.org/karnataka-red-cross-blood-centre/), and [Sankalp](https://www.sankalpindia.net/node/5802). Manipal, Rotary, and Red Cross use approximate pins. The [Sankalp map feature](https://mapcarta.com/W1255318797) is based on OpenStreetMap. Donor pins are fictional neighborhood points.
+
+Admin can create, search, correct, deactivate and restore accounts, reset passwords, manage donor verification and restrictions, and correct standalone donation records. The Requests workspace supports review, edits and withdrawal of pending requests, and audited notes on posted contributions. Bank inventory adjustments append ledger entries. Posted transfers and linked donation records retain their original quantities and dates.
+
+## Architecture and complexity
+
+Express handles HTTP, PostgreSQL queries and C subprocess I/O. The C helper checks authorization, validates input, hashes credentials, calculates eligibility and request states, and checks inventory invariants. PostgreSQL stores persistent records and enforces transactional and referential consistency.
+
+| C structure or algorithm | Use and complexity |
+| --- | --- |
+| KD-tree and bounded binary max-heap | Spatial donor shortlist. Radius search visits up to O(n) nodes. The heap holds O(k) matches and updates in O(log k). The tree uses O(n) space. |
+| Fixed eight-slot inventory array | Group lookup and update in O(1). Compatibility scans eight slots. |
+| Growable Bank candidate array | Compare coverage, group and distance. O(b) space and typical O(b log b) ranking for b Banks. |
+| Haversine distance | O(1) per pair and O(m) for m institution map entries. |
+| Donor eligibility and request screening | O(r) for r donor/request pairs. Checking sorted donation history is O(h) for h dates. The separate console demo also exercises a red-black tree, skip list, hash table, and a Dijkstra routing graph. |
 
 ## Commands
 
@@ -123,12 +152,13 @@ Migration `005` starts inventory with zero stock and preserves earlier requests 
 | --- | --- |
 | `npm run build:c` | Strictly compile the console demo, C matcher, and C authentication helper |
 | `npm run check` | Check the Node.js source files for syntax errors |
+| `npm run db:check` | Run a read-only PostgreSQL connection check without displaying credentials |
 | `npm run db:migrate` | Apply PostgreSQL migrations to `DATABASE_URL` |
 | `npm run db:seed` | Insert missing synthetic fixtures and, in local demo mode, demo accounts |
 | `npm test` | Rebuild and test C behavior and UI syntax, plus API integration when `TEST_DATABASE_URL` is set |
 | `npm start` | Start the local service on `127.0.0.1:3000` |
 
-Optional environment variables include `HOST`, `PORT`, `MATCHER_BINARY`, `CC`, `LOCAL_DEMO_MODE`, and `DEMO_LOGIN_PASSWORD`. Keep `HOST=127.0.0.1` for the local demonstration.
+Optional environment variables include `HOST`, `PORT`, `MATCHER_BINARY`, `CC`, and `LOCAL_DEMO_MODE`. Keep `HOST=127.0.0.1` for the local demonstration.
 
 ## Main API routes
 

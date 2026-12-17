@@ -3,7 +3,7 @@ import { inTransaction } from "./database.mjs";
 
 export const todaySql = "to_char(CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD')";
 const contacts = ["address", "mobile", "email"];
-const profileKeys = ["name", "city", "blood_group", "gender", "birth_date", ...contacts];
+export const profileKeys = ["name", "city", "blood_group", "gender", "birth_date", ...contacts];
 const projection = `d.ref, d.name, d.city, d.blood_group, d.gender, to_char(d.birth_date, 'YYYY-MM-DD') AS birth_date,
   d.address, d.mobile, d.email, d.available, d.verified, d.medical_restriction, d.profile_revision`;
 const messages = {
@@ -38,19 +38,19 @@ export class DonorError extends Error {
   }
 }
 
-function ensure(result) {
+export function ensure(result) {
   if (result === "ok") return;
   const status = ["stale", "duplicate-date", "history-conflict"].includes(result) ? 409
     : result === "current-password" ? 403 : 400;
   throw new DonorError(status, result);
 }
 
-function text(value) {
+export function text(value) {
   if (typeof value !== "string") throw new DonorError(400, "invalid");
   return value.trim();
 }
 
-function values(body, keys, initial = {}) {
+export function values(body, keys, initial = {}) {
   if (Object.keys(body ?? {}).some((key) => !keys.includes(key))) throw new DonorError(400, "invalid-fields", "This operation contains unsupported fields.");
   return Object.fromEntries(keys.map((key) => [key, Object.hasOwn(body ?? {}, key) ? text(body[key]) : initial[key] ?? ""]));
 }
@@ -59,18 +59,18 @@ function profile(row) {
   return Object.fromEntries(profileKeys.map((key) => [key, row[key] ?? ""]));
 }
 
-async function validateContacts(data) {
+export async function validateContacts(data) {
   ensure(await runAuth("donor-contact", contacts.map((key) => data[key])));
 }
 
-async function validateIdentity(data, client, optional = true) {
+export async function validateIdentity(data, client, optional = true) {
   const { rows: [{ today }] } = await client.query(`SELECT ${todaySql} AS today`);
   ensure(await runAuth("donor-identity", [
     data.name, data.city, data.blood_group, data.gender, data.birth_date, today, optional ? "optional" : "required"
   ]));
 }
 
-async function validateHistory(client, donor, date, mode, excluded = null, previous = null, effectiveDay = null) {
+export async function validateHistory(client, donor, date, mode, excluded = null, previous = null, effectiveDay = null) {
   const { rows } = await client.query(`
     SELECT to_char(donation_date, 'YYYY-MM-DD') AS date, ${todaySql} AS today
     FROM donor_donation WHERE donor_ref = $1 AND ($2::integer IS NULL OR id <> $2) ORDER BY donation_date
@@ -81,10 +81,41 @@ async function validateHistory(client, donor, date, mode, excluded = null, previ
   ensure(await runAuth("donor-history", [...fields, ...rows.map((row) => row.date)]));
 }
 
-export async function lockDonor(client, ref) {
-  const { rows: [row] } = await client.query(`SELECT ${projection} FROM donor d WHERE ref = $1 AND deactivated_at IS NULL FOR UPDATE`, [ref]);
+export async function lockDonor(client, ref, includeInactive = false) {
+  const { rows: [row] } = await client.query(`SELECT ${projection} FROM donor d WHERE ref = $1 AND ($2 OR deactivated_at IS NULL) FOR UPDATE`, [ref, includeInactive]);
   if (!row) throw new DonorError(404, "not-found", "Donor not found.");
   return row;
+}
+
+export async function createDonor(client, username, password, data, demoKey = null) {
+  if (typeof password !== "string") throw new DonorError(400, "password");
+  const verifier = await runAuth("register", [text(username), password, data.name, data.blood_group, data.city]);
+  if (verifier === "reserved") throw new DonorError(409, "reserved", "This username is unavailable.");
+  if (!isVerifier(verifier)) ensure(verifier);
+  await validateContacts(data);
+  await validateIdentity(data, client, false);
+  const { rows: [{ ref }] } = await client.query(`
+    INSERT INTO donor (ref, name, city, blood_group, gender, birth_date, address, mobile, email,
+                       consent_current, blood_group_verified, profile_active)
+    VALUES ('D' || nextval('donor_registration_ref'), $1, $2, $3, $4, $5::date, $6, $7, $8, 0, 0, 0)
+    RETURNING ref
+  `, profileKeys.map((key) => data[key]));
+  const { rows: [account] } = await client.query(`
+    INSERT INTO account (username, password_hash, role, donor_ref, is_demo, demo_key)
+    VALUES ($1, $2, 'donor', $3, $4::text IS NOT NULL, $4) RETURNING id, username, role, donor_ref
+  `, [username, verifier, ref, demoKey]);
+  return account;
+}
+
+export async function updateDonorProfile(client, row, data) {
+  await validateHistory(client, { ...data, ref: row.ref }, "", "profile", null, row);
+  await client.query(`
+    UPDATE donor SET name = $1, city = $2, blood_group = $3, gender = NULLIF($4, ''),
+      birth_date = NULLIF($5, '')::date, address = $6, mobile = $7, email = $8,
+      latitude = CASE WHEN (address, city) = ($6, $2) THEN latitude END,
+      longitude = CASE WHEN (address, city) = ($6, $2) THEN longitude END,
+      location_precision = CASE WHEN (address, city) = ($6, $2) THEN location_precision END WHERE ref = $9
+  `, [...profileKeys.map((key) => data[key]), row.ref]);
 }
 
 export async function recordDonation(client, donor, date, actor, institution, effectiveDay = null) {
@@ -186,21 +217,8 @@ export function installDonors(app, { database, requirePermission, asyncRoute, ho
     const { username, password, ...body } = request.body ?? {};
     if (typeof password !== "string") throw new DonorError(400, "password");
     const data = values(body, profileKeys);
-    const verifier = await runAuth("register", [text(username), password, data.name, data.blood_group, data.city]);
-    if (verifier === "reserved") throw new DonorError(409, "reserved", "This username is unavailable.");
-    if (!isVerifier(verifier)) ensure(verifier);
-    await validateContacts(data);
     const ref = await inTransaction(database, async (client) => {
-      await validateIdentity(data, client, false);
-      const { rows: [{ ref }] } = await client.query(`
-        INSERT INTO donor (ref, name, city, blood_group, gender, birth_date, address, mobile, email,
-                           consent_current, blood_group_verified, profile_active)
-        VALUES ('D' || nextval('donor_registration_ref'), $1, $2, $3, $4, $5::date, $6, $7, $8, 0, 0, 0)
-        RETURNING ref
-      `, profileKeys.map((key) => data[key]));
-      await client.query("INSERT INTO account (username, password_hash, role, donor_ref) VALUES ($1, $2, 'donor', $3)", [
-        text(username), verifier, ref
-      ]);
+      const { donor_ref: ref } = await createDonor(client, text(username), password, data);
       await audit(client, "donor_created", request, { ref });
       return ref;
     });
@@ -223,7 +241,10 @@ export function installDonors(app, { database, requirePermission, asyncRoute, ho
       const row = await lockDonor(client, request.params.ref);
       const data = values(request.body, contacts, row);
       await validateContacts(data);
-      await client.query("UPDATE donor SET address = $1, mobile = $2, email = $3 WHERE ref = $4", [
+      await client.query(`UPDATE donor SET
+        latitude = CASE WHEN address = $1 THEN latitude END, longitude = CASE WHEN address = $1 THEN longitude END,
+        location_precision = CASE WHEN address = $1 THEN location_precision END,
+        address = $1, mobile = $2, email = $3 WHERE ref = $4`, [
         ...contacts.map((key) => data[key]), row.ref
       ]);
     });
@@ -258,7 +279,9 @@ export function installDonors(app, { database, requirePermission, asyncRoute, ho
     const id = await inTransaction(database, async (client) => {
       const row = await lockDonor(client, request.params.ref);
       const recordedInstitution = request.user.donor_ref ? null : (await institution(client, request.user)).institution_name;
-      return recordDonation(client, row, date, request.user, recordedInstitution);
+      const id = await recordDonation(client, row, date, request.user, recordedInstitution);
+      await audit(client, "donation_recorded", request, { ref: row.ref, donationId: id });
+      return id;
     });
     response.status(201).json({ id });
   }));
@@ -318,11 +341,7 @@ export function installDonors(app, { database, requirePermission, asyncRoute, ho
       if (!proposal) throw new DonorError(404, "not-found", "Proposal not found.");
       ensure(await runAuth("donor-decision", [decision, proposal.status, proposal.base_revision, row.profile_revision]));
       if (decision === "accepted") {
-        await validateHistory(client, { ...proposal.new_values, ref: row.ref }, "", "profile", null, row);
-        await client.query(`
-          UPDATE donor SET name = $1, city = $2, blood_group = $3, gender = NULLIF($4, ''),
-                           birth_date = NULLIF($5, '')::date, address = $6, mobile = $7, email = $8 WHERE ref = $9
-        `, [...profileKeys.map((key) => proposal.new_values[key]), row.ref]);
+        await updateDonorProfile(client, row, proposal.new_values);
       }
       await client.query("UPDATE donor_profile_proposal SET status = $1, decided_at = CURRENT_TIMESTAMP WHERE id = $2", [decision, proposal.id]);
       await audit(client, "donor_proposal_decided", request, { ref: row.ref, proposalId: proposal.id, decision });
@@ -343,7 +362,10 @@ export function installDonors(app, { database, requirePermission, asyncRoute, ho
       ensure(result);
       await validateContacts(data);
       await client.query(`
-        UPDATE account SET username = $1, institution_name = $2, institution_address = $3,
+        UPDATE account SET username = $1, institution_name = $2,
+                           institution_latitude = CASE WHEN institution_address = $3 THEN institution_latitude END,
+                           institution_longitude = CASE WHEN institution_address = $3 THEN institution_longitude END,
+                           location_precision = CASE WHEN institution_address = $3 THEN location_precision END, institution_address = $3,
                            institution_mobile = $4, institution_email = $5 WHERE id = $6
       `, [...keys.map((key) => data[key]), request.user.id]);
     });

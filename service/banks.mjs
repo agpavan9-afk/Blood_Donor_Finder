@@ -50,7 +50,7 @@ async function balanceForUpdate(client, bank, group) {
   return available_units;
 }
 
-async function movementPlan(client, change) {
+export async function movementPlan(client, change) {
   const today = change.today ?? (await client.query(`SELECT ${todaySql} AS today`)).rows[0].today;
   const date = change.date ?? today;
   const current = change.current ?? await balanceForUpdate(client, change.bank, change.group);
@@ -60,7 +60,7 @@ async function movementPlan(client, change) {
   return { ...change, date, delta, after };
 }
 
-async function applyMovement(client, plan) {
+export async function applyMovement(client, plan) {
   await client.query(`
     UPDATE bank_stock SET available_units = $1 WHERE bank_id = $2 AND blood_group = $3
   `, [plan.after, plan.bank, plan.group]);
@@ -93,7 +93,8 @@ async function options(entries, stock) {
   if (!entries.length) return [];
   const result = await runAuth("bank-options", entries.flatMap((row) => [
     row.blood_group, row.requested_units, row.contributed_units, bit(row.rejected_at),
-    row.status, row.request_revision, row.seen_revision, row.remaining_units, ...stock
+    row.owner_active === false && row.status === "pending" ? "withdrawn" : row.status,
+    row.request_revision, row.seen_revision, row.remaining_units, ...stock
   ]), { raw: true });
   const lines = result.split(/\r?\n/);
   if (lines.length !== entries.length || result === "invalid") throw new Error("The C Bank inbox returned an incomplete result");
@@ -122,10 +123,20 @@ export function installBanks(app, {
   const bankAccess = requirePermission("bank-inventory");
   const hospitalAccess = requirePermission("bank-hospital");
 
-  app.get(api + "/inventory", bankAccess, route(async (request, response) => {
+  const admin = requirePermission("admin");
+  async function bankTarget(client, request) {
+    if (!request.params.bankId) return request.user.id;
+    const { rows: [target] } = await client.query("SELECT id, role FROM account WHERE id::text = $1", [request.params.bankId]);
+    if (!target || await runAuth("admin-target", [target.role, "blood-bank", "0"]) !== "ok") {
+      throw new DonorError(404, "not-found", "Blood Bank not found.");
+    }
+    return target.id;
+  }
+
+  const inventory = route(async (request, response) => {
     const result = await inTransaction(database, async (client) => {
       await client.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
-      const bank = request.user.id;
+      const bank = await bankTarget(client, request);
       const stock = stockRows(await bankBalance(client, bank));
       const { rows: history } = await client.query(`
         SELECT id, blood_group, kind, quantity_change, balance_after, reason, actor_name, recorded_at,
@@ -139,28 +150,33 @@ export function installBanks(app, {
       return { stock, history, ...location };
     });
     response.json(result);
-  }));
+  });
+  app.get(api + "/inventory", bankAccess, inventory);
+  app.get("/api/admin/banks/:bankId/inventory", admin, inventory);
 
-  app.post(api + "/inventory/adjustments", bankAccess, route(async (request, response) => {
+  const adjustment = route(async (request, response) => {
     const group = field(request.body?.blood_group).toUpperCase();
     ensure(await runAuth("bank-group", [group]));
     await inTransaction(database, async (client) => {
       const plan = await movementPlan(client, {
-        bank: request.user.id, actor: request.user, group, kind: "manual",
+        bank: await bankTarget(client, request), actor: request.user, group, kind: "manual",
         quantity: field(request.body?.quantity), direction: field(request.body?.direction),
         reason: field(request.body?.reason), date: request.body?.transaction_date === undefined ? null : field(request.body.transaction_date)
       });
       await applyMovement(client, plan);
     });
     response.status(201).json({ ok: true });
-  }));
+  });
+  app.post(api + "/inventory/adjustments", bankAccess, adjustment);
+  app.post("/api/admin/banks/:bankId/inventory/adjustments", admin, adjustment);
 
   app.put(api + "/inventory/location", bankAccess, route(async (request, response) => {
     const latitude = field(request.body?.latitude), longitude = field(request.body?.longitude);
     ensure(await runAuth("bank-location", [latitude, longitude]));
     await database.query(`
       UPDATE account SET institution_latitude = NULLIF($1, '')::double precision,
-                         institution_longitude = NULLIF($2, '')::double precision WHERE id = $3
+                         institution_longitude = NULLIF($2, '')::double precision,
+                         location_precision = CASE WHEN $1 = '' THEN NULL ELSE 'user-pin' END WHERE id = $3
     `, [latitude, longitude, request.user.id]);
     response.json({ ok: true });
   }));
@@ -181,7 +197,7 @@ export function installBanks(app, {
       ...rows.flatMap((entry) => [entry.id, entry.latitude, entry.longitude, ...counts(entry.stock)])
     ], { raw: true });
     if (ranked === "invalid") ensure("invalid");
-    const byId = new Map(rows.map(({ latitude, longitude, stock, ...entry }) => [entry.id, entry]));
+    const byId = new Map(rows.map(({ stock, ...entry }) => [entry.id, entry]));
     response.json(ranked ? ranked.split(/\r?\n/).map((line) => {
       const [id, distance, ...units] = line.split("\t");
       return { ...byId.get(Number(id)), distance_km: distance === "" ? null : Number(distance), compatible_stock: compatibleRows(units) };

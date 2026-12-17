@@ -9,6 +9,7 @@ import { Script } from "node:vm";
 
 import { createDatabase, loadLocalEnvironment, logDatabaseError } from "../service/database.mjs";
 import { isVerifier, runAuth } from "../service/auth-engine.mjs";
+import { seedLegacyTestFixtures } from "./legacy-test-fixtures.mjs";
 
 const projectDirectory = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const executableSuffix = process.platform === "win32" ? ".exe" : "";
@@ -819,7 +820,7 @@ async function testService(testDatabaseUrl) {
         FROM request_contribution c WHERE c.request_id = $1
     `, [historicalRequest]);
     assert.deepEqual(preserved, { units: 1, actual_blood_group: null, stock_rows: 0, ledger_rows: 0 });
-    runDatabaseCommand("seed", connectionString);
+    await seedLegacyTestFixtures(database);
     primary = await startTestService(connectionString);
     secondary = await startTestService(connectionString);
     const { baseUrl, request: jsonRequest, login } = primary;
@@ -919,7 +920,7 @@ async function testService(testDatabaseUrl) {
     const donorRef = await testAccountFlows(primary, database, connectionString);
     const donorSession = primary.session();
     runDatabaseCommand("migrate", connectionString);
-    runDatabaseCommand("seed", connectionString);
+    await seedLegacyTestFixtures(database);
     await primary.stop();
     primary = await startTestService(connectionString);
     assert.equal((await primary.request("/api/auth/me", { headers: { cookie: donorSession } })).body.donorRef, donorRef);
@@ -942,6 +943,151 @@ async function testService(testDatabaseUrl) {
   }
 }
 
+async function testPhase5(testDatabaseUrl) {
+  const adminDatabase = createDatabase(testDatabaseUrl);
+  const schema = `bdf_test_${randomBytes(8).toString("hex")}`;
+  const scopedUrl = new URL(testDatabaseUrl);
+  scopedUrl.searchParams.set("options", "-c search_path=" + schema);
+  const connection = scopedUrl.toString(), database = createDatabase(connection);
+  const groups = [
+    ["hospital", "organization", ["stjohns", "manipal", "baptist"]],
+    ["blood-bank", "organization", ["rotaryttk", "redcross", "sankalp"]],
+    ["donor", "donor", ["aditya", "ananya", "rahul", "sneha", "karthik", "nisha", "arjun", "meghana",
+      "vikram", "priya", "akash", "kavya", "rohan", "divya", "nikhil"]],
+    ["admin", "organization", ["admin"]]
+  ];
+  const password = (name) => name === "admin" ? "admin" : "Bengaluru-" + name + "-26!";
+  const send = (service, url, method, data = {}) => service.request(url, { ...jsonPost(data), method });
+  let service, anonymous;
+  try {
+    await adminDatabase.query(`CREATE SCHEMA ${schema}`);
+    for (const file of ["001-initial.sql", "002-accounts.sql", "003-donor-management.sql", "004-blood-requests.sql", "005-bank-inventory.sql"]) {
+      await database.query(await readFile(new URL("../service/migrations/" + file, import.meta.url), "utf8"));
+    }
+    await database.query("CREATE TABLE schema_migration (version INTEGER PRIMARY KEY); INSERT INTO schema_migration VALUES (1),(2),(3),(4),(5)");
+    await seedLegacyTestFixtures(database);
+    const genuine = await runAuth("hash", ["Actual test passphrase"]);
+    await database.query("UPDATE account SET username = 'renamed.legacy.bank' WHERE username = 'bloodbank.demo'");
+    await database.query("INSERT INTO account (username,password_hash,role,hospital_id) VALUES ('genuine.hospital',$1,'hospital',2)", [genuine]);
+    await database.query(`
+      INSERT INTO account_session (token_hash, account_id, expires_at)
+      SELECT sha256(decode(repeat('1',64), 'hex')), id, CURRENT_TIMESTAMP + interval '1 hour' FROM account WHERE username = 'south.staff'
+    `);
+    await database.query(`
+      INSERT INTO hospital_request (hospital_name, requester_id, blood_group, units_needed, location_city)
+      SELECT 'Legacy owner', id, 'A+', 2, 'Bengaluru' FROM account WHERE username = 'south.staff'
+    `);
+    runDatabaseCommand("migrate", connection);
+    runDatabaseCommand("seed", connection);
+    const { rows: counts } = await database.query("SELECT role, count(*)::int AS total FROM account WHERE is_demo AND disabled_at IS NULL GROUP BY role ORDER BY role");
+    assert.deepEqual(counts.map(({ role, total }) => [role, total]), [["admin", 1], ["blood-bank", 3], ["donor", 15], ["hospital", 3]]);
+    assert.equal((await database.query("SELECT count(*)::int AS n FROM donor WHERE location_precision = 'approximate' AND latitude IS NOT NULL AND longitude IS NOT NULL")).rows[0].n, 15);
+    assert.equal((await database.query("SELECT count(*)::int AS n FROM account_session")).rows[0].n, 0);
+    assert.equal((await database.query("SELECT disabled_at FROM account WHERE username='genuine.hospital'")).rows[0].disabled_at, null);
+    assert.equal((await database.query("SELECT count(*)::int AS n FROM hospital_request WHERE hospital_name = 'Legacy owner'")).rows[0].n, 1);
+    const snapshot = async () => (await database.query(`
+      SELECT (SELECT count(*) FROM donor_donation) AS donations, (SELECT count(*) FROM bank_stock_transaction) AS ledger,
+        (SELECT sum(available_units) FROM bank_stock) AS stock, (SELECT count(*) FROM account) AS accounts
+    `)).rows[0];
+    const seeded = await snapshot();
+    assert.ok(Number(seeded.donations) > 0 && Number(seeded.ledger) > 0);
+    runDatabaseCommand("migrate", connection);
+    runDatabaseCommand("seed", connection);
+    assert.deepEqual(await snapshot(), seeded);
+    service = await startTestService(connection);
+    anonymous = await startTestService(connection, false);
+    for (const [role, portal, names] of groups) {
+      for (const name of names) {
+        assert.equal((await service.login(name, portal, password(name))).role, role);
+      }
+    }
+    assert.equal((await service.login("admin", "donor", "admin")).role, "admin");
+    const independentAdmin = await service.request("/api/auth/login", {
+      ...jsonPost({ username: "admin", password: "admin", portal: "organization" }),
+      headers: { "content-type": "application/json", cookie: "" }
+    });
+    assert.equal(independentAdmin.response.status, 200);
+    const adminCookie = independentAdmin.response.headers.get("set-cookie").split(";")[0];
+    const asAdmin = { request: (url, init = {}) => service.request(url, { ...init, headers: { ...init.headers, cookie: adminCookie } }) };
+    const org = await service.request("/api/auth/demo-accounts?portal=organization");
+    const donorCreds = await service.request("/api/auth/demo-accounts?portal=donor");
+    assert.equal(org.body.length, 6);
+    assert.equal(donorCreds.body.length, 15);
+    assert.ok([...org.body, ...donorCreds.body].every((row) => row.password === password(row.username)));
+    assert.equal((await send(anonymous, "/api/auth/login", "POST", { username: "admin", password: "admin", portal: "donor" })).response.status, 401);
+    assert.equal((await anonymous.http("/api/auth/demo-accounts?portal=donor")).status, 404);
+    for (const name of ["south.staff", "central.staff", "east.staff", "bloodbank.demo", "renamed.legacy.bank", "donor1", "donor2"]) {
+      assert.equal((await send(service, "/api/auth/login", "POST", { username: name, password: demoPassword,
+        portal: name.startsWith("donor") ? "donor" : "organization" })).response.status, 401);
+    }
+    await service.login("stjohns", "organization", password("stjohns"));
+    assert.equal((await service.request("/api/admin/accounts")).response.status, 403);
+    const hospital = (await send(service, "/api/requests", "POST", { blood_group: "A+", units_needed: 3 })).body.requestId;
+    const recommendations = (await service.request("/api/requests/" + hospital + "/bank-recommendations")).body;
+    const bankId = recommendations.find((row) => row.name.includes("Rotary")).id;
+    assert.equal((await send(service, "/api/requests/" + hospital + "/bank-invitations", "POST", { bank_id: bankId, quantity: 2 })).response.status, 201);
+    await service.login("aditya", "donor", password("aditya"));
+    const map = (await service.request("/api/map/institutions")).body;
+    assert.equal(map.institutions.filter((row) => row.is_demo && row.latitude !== null && row.longitude !== null).length, 6);
+    assert.ok(map.donor.latitude);
+    assert.deepEqual(map.institutions.flatMap((row) => row.compatible_requests.map((entry) => entry.id)), [hospital]);
+    assert.equal((await send(service, "/api/request-notifications/" + hospital + "/respond", "POST", { decision: "accepted" })).body.status, "pending");
+    assert.equal((await send(service, "/api/location", "PUT", { address: "Synthetic pin check", latitude: "12.91", longitude: "77.58" })).response.status, 200);
+    assert.equal((await service.request("/api/location")).body.address, "Synthetic pin check");
+    await service.login("rahul", "donor", password("rahul"));
+    assert.ok((await service.request("/api/map/institutions")).body.institutions.every((row) => row.compatible_requests.length === 0));
+    await service.login("rotaryttk", "organization", password("rotaryttk"));
+    const transfer = (await send(service, "/api/bank/notifications/" + hospital + "/transfer", "POST",
+      { blood_group: "O-", quantity: 2, submission_key: "phase-five-combined" })).body;
+    assert.equal(transfer.status, "fulfilled");
+    const bankRequest = (await send(service, "/api/requests", "POST", { blood_group: "O+", units_needed: 1 })).body.requestId;
+    await service.login("karthik", "donor", password("karthik"));
+    assert.equal((await send(service, "/api/request-notifications/" + bankRequest + "/respond", "POST", { decision: "accepted" })).body.status, "fulfilled");
+
+    const newProfile = { username: "phase5.hospital", password: "An isolated test credential", role: "hospital",
+      institution_name: "Synthetic Hospital", address: "Synthetic Lane" };
+    const created = await send(asAdmin, "/api/admin/accounts", "POST", newProfile);
+    assert.equal(created.response.status, 201, JSON.stringify(created.body));
+    const endpoint = "/api/admin/accounts/" + created.body.id;
+    assert.equal((await send(asAdmin, endpoint, "PATCH", { institution_name: "Corrected Hospital" })).response.status, 200);
+    assert.equal((await asAdmin.request(endpoint)).body.institution_name, "Corrected Hospital");
+    assert.equal((await send(asAdmin, endpoint + "/state", "PUT", { action: "deactivate" })).response.status, 200);
+    assert.equal((await send(service, "/api/auth/login", "POST", { ...newProfile, portal: "organization" })).response.status, 401);
+    assert.equal((await send(asAdmin, endpoint + "/state", "PUT", { action: "restore" })).response.status, 200);
+    assert.equal((await send(asAdmin, endpoint + "/password", "PUT", { password: "A reset test credential" })).response.status, 200);
+    assert.equal((await service.login("phase5.hospital", "organization", "A reset test credential")).role, "hospital");
+    assert.equal((await send(asAdmin, "/api/admin/accounts", "POST", {
+      ...newProfile, username: "phase5.bank", role: "blood-bank", institution_name: "Synthetic Bank"
+    })).response.status, 201);
+    assert.equal((await send(asAdmin, "/api/admin/accounts", "POST", {
+      username: "phase5.donor", password: newProfile.password, role: "donor", name: "Synthetic Admin Donor",
+      city: "Bengaluru", blood_group: "O+", gender: "female", birth_date: "1995-01-01"
+    })).response.status, 201);
+    assert.equal((await send(asAdmin, "/api/admin/banks/" + bankId + "/inventory/adjustments", "POST",
+      { blood_group: "O-", direction: "remove", quantity: 2147483647, reason: "Rejected adjustment" })).response.status, 409);
+    assert.equal((await send(asAdmin, "/api/requests/" + hospital + "/contributions/" + transfer.contributionId + "/annotations", "POST",
+      { reason: "Synthetic audit review" })).response.status, 201);
+    const combined = (await asAdmin.request("/api/requests/" + hospital)).body;
+    assert.equal(combined.fulfilled_units, 3);
+    assert.equal(combined.contributions[0].annotations[0].reason, "Synthetic audit review");
+    const aditya = (await asAdmin.request("/api/admin/accounts?q=aditya")).body[0];
+    assert.equal((await send(asAdmin, "/api/admin/accounts/" + aditya.id, "PATCH", { name: "Aditya Phase Five" })).response.status, 200);
+    assert.equal((await send(asAdmin, "/api/admin/accounts/" + aditya.id + "/password", "PUT",
+      { password: "A modified seeded password" })).response.status, 200);
+    runDatabaseCommand("seed", connection);
+    await service.stop();
+    service = await startTestService(connection);
+    const login = await service.login("aditya", "donor", "A modified seeded password");
+    assert.equal((await service.request("/api/donor-management/" + login.donorRef)).body.name, "Aditya Phase Five");
+    assert.equal((await service.request("/api/location")).body.latitude, 12.91);
+    assert.equal((await service.request("/api/auth/demo-accounts?portal=donor")).body.find((entry) => entry.username === "aditya").password, null);
+  } finally {
+    await Promise.all([service?.stop(), anonymous?.stop(), database.end()]);
+    try { await adminDatabase.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`); }
+    finally { await adminDatabase.end(); }
+  }
+}
+
 loadLocalEnvironment();
 await testBrowserSyntax();
 testMatcherCli();
@@ -951,7 +1097,8 @@ console.log("C authentication, matcher, priority, standalone demo, and browser s
 if (process.env.TEST_DATABASE_URL) {
   try {
     await testService(process.env.TEST_DATABASE_URL);
-    console.log("Phases 1–4 PostgreSQL integration, authorization, matching, Blood Bank inventory, combined fulfilment, and persistence checks passed.");
+    await testPhase5(process.env.TEST_DATABASE_URL);
+    console.log("Phases 1–5 PostgreSQL integration, demo accounts, maps, authorization, inventory, combined fulfilment and restart checks passed.");
   } catch (error) {
     if (error instanceof assert.AssertionError || !error.code) throw error;
     logDatabaseError("PostgreSQL integration checks failed. Check TEST_DATABASE_URL and test database permissions", error);

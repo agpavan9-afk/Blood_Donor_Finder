@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#17232d">
   <title>Blood Donor Finder | Coordination workspace</title>
+  <link rel="stylesheet" href="/leaflet.css">
   <style>
     :root {
       color-scheme: light;
@@ -27,6 +28,12 @@
       font-synthesis: none;
       text-rendering: optimizeLegibility;
     }
+    .location-map { height: clamp(230px, 45vw, 390px); min-width: 0; margin: 12px 0; background: #edf1f3; border-radius: 6px; }
+    .location-panel { padding: 16px; margin-bottom: 16px; }
+    .location-panel .form-actions { flex-wrap: wrap; }
+    .location-pin span { display: block; width: 20px; height: 20px; border: 2px solid white; border-radius: 50%; box-shadow: 0 1px 5px #27374180; background: #ae283b; }
+    .location-pin.bank span { background: #663fb3; border-radius: 5px; }
+    .location-pin.donor span { background: #1e63ae; }
     * { box-sizing: border-box; }
     body { margin: 0; min-width: 320px; color: var(--ink); background: var(--canvas); font-size: 14px; line-height: 1.5; }
     button, input, select { font: inherit; }
@@ -257,14 +264,16 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20.5h16M6.5 20.5V6a2 2 0 0 1 2-2h7a2 2 0 0 1 2 2v14.5M10 8h4M12 6v4M9.5 14h1M13.5 14h1M9.5 17h1M13.5 17h1"/></svg>Hospitals
         </button>
         <button class="nav-button" type="button" data-view="institution">Institution profile</button>
+        <button class="nav-button" type="button" data-view="map">Institution map</button>
+        <button class="nav-button" type="button" data-view="admin">Admin dashboard</button>
         <button class="nav-button" type="button" data-view="notifications" id="request-notification-nav">Request notifications</button>
         <button class="nav-button" type="button" data-view="inventory">Inventory</button>
         <button class="nav-button" type="button" data-view="bank-inbox" id="bank-notification-nav">Hospital invitations</button>
       </nav>
       <div class="side-bottom">
         <div class="environment">
-          <div class="environment-title"><span class="dot" aria-hidden="true"></span>Demo environment</div>
-          <p class="environment-copy">Synthetic records for local evaluation. Not for clinical use.</p>
+          <div class="environment-title"><span class="dot" aria-hidden="true"></span>Academic demonstration</div>
+          <p class="environment-copy">Donation and inventory operations are simulated.</p>
         </div>
         <div class="side-footer">Bengaluru, Karnataka · India</div>
       </div>
@@ -287,6 +296,9 @@
   <script src="/donor-management.js"></script>
   <script src="/request-management.js"></script>
   <script src="/bank-management.js"></script>
+  <script src="/leaflet.js"></script>
+  <script src="/location-map.js"></script>
+  <script src="/admin-management.js"></script>
   <script>
     const configuredApi = new URLSearchParams(window.location.search).get('api');
     const API = configuredApi || (window.location.protocol === 'file:' ? 'http://127.0.0.1:3000/api' : '/api');
@@ -294,7 +306,7 @@
     const toast = document.getElementById('toast');
     const serviceState = document.getElementById('service-state');
     const serviceLabel = document.getElementById('service-label');
-    const pageLabels = { overview: 'Overview', requests: 'Requests', donors: 'Donor registry', donor: 'Donor dashboard', hospitals: 'Hospitals', institution: 'Institution profile', notifications: 'Request notifications', inventory: 'Inventory', 'bank-inbox': 'Hospital invitations', admin: 'Admin dashboard' };
+    const pageLabels = { overview: 'Overview', requests: 'Requests', donors: 'Donor registry', donor: 'Donor dashboard', map: 'Institution map', hospitals: 'Hospitals', institution: 'Institution profile', notifications: 'Request notifications', inventory: 'Inventory', 'bank-inbox': 'Hospital invitations', admin: 'Admin dashboard' };
     const state = { view: 'overview', donors: [], hospitals: [], requestId: null, focusDonorRef: null, refreshView: null };
     let toastTimer;
 
@@ -398,6 +410,8 @@
     }
     function render() {
       if (!state.user) return;
+      const ui = { api, escapeHtml, heading, showToast };
+      const maps = window.createLocationMaps(ui);
       state.refreshView = null;
       document.querySelectorAll('.nav-button').forEach(function (button) {
         button.hidden = !canView(button.dataset.view);
@@ -414,7 +428,7 @@
         if (state.view === 'notifications') state.refreshView = requests.showInbox(section, setUnread);
         else state.refreshView = requests.showInstitution(section, state.user, state.requestId,
           function (id) { state.requestId = id; },
-          function (ref) { state.focusDonorRef = ref; goTo('donors'); });
+          function (ref) { state.focusDonorRef = ref; goTo('donors'); }, maps);
       }
       if (state.view === 'inventory' || state.view === 'bank-inbox') {
         content.innerHTML = '<div id="bank-management"><div class="loading">Loading Blood Bank workspace…</div></div>';
@@ -427,10 +441,23 @@
           document.getElementById('donor-management'), state.view, state.user, state.focusDonorRef
         );
         state.focusDonorRef = null;
+        if (state.view === 'institution') {
+          content.insertAdjacentHTML('beforeend', '<div id="location-editor"></div>');
+          maps.editor(document.getElementById('location-editor'));
+        }
+        if (state.view === 'donor') {
+          content.insertAdjacentHTML('beforeend', '<div class="form-actions"><button class="button button-secondary" data-go="map">Open institution map</button></div>');
+        }
+      }
+      if (state.view === 'map') {
+        content.innerHTML = '<div id="institution-map"></div>';
+        const section = document.getElementById('institution-map');
+        maps.directory(section).then(function (refresh) { if (section.isConnected) state.refreshView = refresh; });
       }
       if (state.view === 'hospitals') content.innerHTML = renderHospitals();
       if (state.view === 'admin') {
-        content.innerHTML = heading('', pageLabels[state.view], 'You are signed in to your account.', '');
+        content.innerHTML = '<div id="admin-management"></div>';
+        window.createAdminManagement(ui, maps).show(document.getElementById('admin-management'));
       }
       content.insertAdjacentHTML('afterbegin', '<div class="auth-session"><span>Signed in as ' + escapeHtml(state.user.username) + '</span><button class="button button-secondary" id="logout">Sign out</button></div>');
       document.getElementById('logout').onclick = async function () {
@@ -445,8 +472,8 @@
       if (!state.user) return false;
       if (state.user.role === 'hospital') return ['overview', 'requests', 'donors', 'hospitals', 'institution'].includes(view);
       if (state.user.role === 'blood-bank') return ['requests', 'donors', 'institution', 'inventory', 'bank-inbox'].includes(view);
-      if (state.user.role === 'donor') return ['donor', 'notifications'].includes(view);
-      return state.user.role === view;
+      if (state.user.role === 'donor') return ['donor', 'notifications', 'map'].includes(view);
+      return state.user.role === 'admin' && ['admin', 'requests'].includes(view);
     }
     function goTo(view) {
       if (!canView(view)) return;
@@ -515,7 +542,7 @@
             const sections = portal === 'donor' ? [['donor', 'Donor']] : [['hospital', 'Hospital'], ['blood-bank', 'Blood Bank']];
             tables.innerHTML = sections.map(function (section) {
               return credentialsTable(section[1], accounts.filter(function (account) { return account.role === section[0]; }));
-            }).join('');
+            }).join('') + '<p class="form-help">Local demo Admin signs in with <strong>admin</strong> / <strong>admin</strong>.</p>';
           } catch (error) { tables.textContent = error.message; }
           finally { refresh.disabled = false; }
         };

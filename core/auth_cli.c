@@ -148,20 +148,25 @@ static int permitted(Role role, const char *action, const char *owner, const cha
     if (role == UNKNOWN) return 0;
     if (!strcmp(action, "session")) return 1;
     if (!strcmp(action, "dashboard")) return !strcmp(roles[role], target);
+    if (!strcmp(action, "admin")) return role == ADMIN;
+    if (!strcmp(action, "location")) return role == DONOR || role == HOSPITAL || role == BLOOD_BANK;
+    if (!strcmp(action, "map-directory")) return role == DONOR;
     if (!strcmp(action, "hospital")) return role == HOSPITAL;
     if (!strcmp(action, "hospital-record")) return role == HOSPITAL && *owner && !strcmp(owner, target);
     if (!strcmp(action, "directory")) return role == HOSPITAL || role == DONOR;
     if (!strcmp(action, "donor-profile")) return role == HOSPITAL || (role == DONOR && *owner && !strcmp(owner, target));
     int institution = role == HOSPITAL || role == BLOOD_BANK;
     int own_donor = role == DONOR && *owner && !strcmp(owner, target);
-    if (!strcmp(action, "maintenance") || !strcmp(action, "institution-self")) return institution;
+    if (!strcmp(action, "maintenance")) return institution || role == ADMIN;
+    if (!strcmp(action, "institution-self")) return institution;
     if (!strcmp(action, "account-password")) return institution || role == DONOR;
     if (!strcmp(action, "request-institution")) return institution;
+    if (!strcmp(action, "request-management")) return institution || role == ADMIN;
     if (!strcmp(action, "request-owner")) return institution && *owner && !strcmp(owner, target);
     if (!strcmp(action, "request-donor")) return role == DONOR && *owner;
     if (!strcmp(action, "bank-inventory")) return role == BLOOD_BANK;
     if (!strcmp(action, "bank-hospital")) return role == HOSPITAL;
-    if (!strcmp(action, "donor-record")) return institution || own_donor;
+    if (!strcmp(action, "donor-record")) return institution || own_donor || role == ADMIN;
     if (!strcmp(action, "donor-self")) return own_donor;
     return 0;
 }
@@ -217,7 +222,9 @@ int main(int argc, char **argv) {
     int count;
     if (!strcmp(command, "hash")) count = 1;
     else if (!strcmp(command, "institution-profile")) count = 2;
-    else if (!strcmp(command, "demo")) count = 2;
+    else if (!strcmp(command, "demo") || !strcmp(command, "admin-state") || !strcmp(command, "admin-target")) count = 3;
+    else if (!strcmp(command, "admin-password") || !strcmp(command, "admin-note") || !strcmp(command, "institution-website")) count = 1;
+    else if (!strcmp(command, "account-name")) count = 1;
     else if (!strcmp(command, "change-password")) count = 3;
     else if (!strcmp(command, "register")) count = 5;
     else if (!strcmp(command, "login") || !strcmp(command, "access")) count = 6;
@@ -238,6 +245,36 @@ int main(int argc, char **argv) {
     }
 
     if (!strcmp(command, "hash")) return write_verifier(*fields[0] ? fields[0] : demo_password);
+    if (!strcmp(command, "admin-password")) {
+        if (valid_text(fields[0], 12, 128)) return write_verifier(fields[0]);
+        puts("password");
+        return 0;
+    }
+    if (!strcmp(command, "admin-note")) {
+        puts(valid_text(fields[0], 1, 240) ? "ok" : "invalid");
+        return 0;
+    }
+    if (!strcmp(command, "institution-website")) {
+        const char *url = fields[0];
+        puts(!*url || (!strncmp(url, "https://", 8) && valid_text(url, 12, 240) &&
+                      !strpbrk(url, " \\<>\042\047@")) ? "ok" : "invalid");
+        return 0;
+    }
+    if (!strcmp(command, "account-name")) {
+        puts(valid_username(fields[0]) && !reserved_admin(fields[0]) ? "ok" : "username");
+        return 0;
+    }
+    if (!strcmp(command, "admin-state") || !strcmp(command, "admin-target")) {
+        Role target = parse_role(fields[0]);
+        int mutable = target == DONOR || target == HOSPITAL || target == BLOOD_BANK;
+        if (!strcmp(command, "admin-target")) {
+            puts(mutable && (!*fields[1] || target == parse_role(fields[1])) && strcmp(fields[2], "1") ? "ok" : "denied");
+        } else {
+            puts(mutable && strcmp(fields[2], "1") &&
+                 (!strcmp(fields[1], "deactivate") || !strcmp(fields[1], "restore")) ? "ok" : "denied");
+        }
+        return 0;
+    }
     if (!strcmp(command, "change-password")) {
         if (!valid_text(fields[1], 12, 128)) { puts("password"); return 0; }
         int result = verify(fields[0], fields[2]);
@@ -257,10 +294,18 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (!strcmp(command, "demo")) {
-        int result = verify(demo_password, fields[0]);
+        if (strcmp(fields[1], "1")) { puts(""); return 0; }
+        char candidate[64];
+        const char *known = demo_password;
+        if (*fields[2]) {
+            if (!valid_username(fields[2])) { puts(""); return 0; }
+            snprintf(candidate, sizeof candidate, "Bengaluru-%s-26!", fields[2]);
+            known = candidate;
+        }
+        int result = verify(known, fields[0]);
         if (result < 0) return 1;
         /* Admin's known local password is deliberately omitted from the public lists. */
-        puts(result && !strcmp(fields[1], "1") ? demo_password : "");
+        puts(result ? known : "");
         return 0;
     }
     if (!strcmp(command, "access")) {

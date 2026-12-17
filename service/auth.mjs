@@ -93,12 +93,12 @@ export function installAuth(app, { database, demoMode, sendPage, asyncRoute }) {
       : request.query.portal === "organization" ? organizationRoles : null;
     if (!roles) return response.status(400).json({ error: "Select a sign-in page." });
     const { rows } = await database.query(`
-      SELECT username, role, password_hash FROM account
+      SELECT username, role, password_hash, demo_key FROM account
        WHERE is_demo AND disabled_at IS NULL AND role = ANY($1::text[]) ORDER BY username
     `, [roles]);
     const accounts = [];
     for (const row of rows) {
-      const password = await runAuth("demo", [row.password_hash, demo]);
+      const password = await runAuth("demo", [row.password_hash, demo, row.demo_key]);
       accounts.push({ username: row.username, role: row.role, password: password || null });
     }
     response.json(accounts);

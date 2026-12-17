@@ -9,7 +9,10 @@ const requestFields = `r.id, r.requester_id, r.requester_name, r.legacy_hospital
   r.blood_group, r.units_needed, r.fulfilled_units, r.urgency, r.audience, r.latitude, r.longitude, r.withdrawn_at,
   r.request_revision, r.status AS legacy_status, to_char(r.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS') AS created_at,
   COALESCE((SELECT role FROM account WHERE id = r.requester_id),
-           CASE WHEN r.requester_id IS NULL AND r.legacy_hospital_id IS NOT NULL THEN 'hospital' END) AS owner_role`;
+           CASE WHEN r.requester_id IS NULL AND r.legacy_hospital_id IS NOT NULL THEN 'hospital' END) AS owner_role,
+  CASE WHEN r.requester_id IS NOT NULL THEN EXISTS (SELECT 1 FROM account owner WHERE owner.id = r.requester_id AND owner.disabled_at IS NULL)
+       WHEN r.legacy_hospital_id IS NOT NULL THEN EXISTS (SELECT 1 FROM account owner WHERE owner.hospital_id = r.legacy_hospital_id AND owner.disabled_at IS NULL)
+       ELSE true END AS owner_active`;
 const screeningFields = `d.ref, d.name, d.city, d.blood_group, d.gender, to_char(d.birth_date, 'YYYY-MM-DD') AS birth_date,
   d.medical_restriction, d.verified, d.available, d.latitude, d.longitude, d.eta_minutes, d.consent_current,
   d.consent_checked_at, d.availability_checked_at, (d.deactivated_at IS NULL AND a.disabled_at IS NULL) AS active,
@@ -85,7 +88,8 @@ function screening(row, donor) {
   return [
     row.blood_group, donor.blood_group, donor.today, donor.gender, donor.birth_date, donor.last_donation,
     donor.medical_restriction, flag(donor.verified), flag(donor.available), flag(donor.active), bit(row.contributed),
-    row.status, row.audience, bit(row.targeted_at), row.decision, row.request_revision, row.seen_revision
+    row.owner_active === false && row.status === "pending" ? "withdrawn" : row.status,
+    row.audience, bit(row.targeted_at), row.decision, row.request_revision, row.seen_revision
   ];
 }
 
@@ -136,6 +140,8 @@ async function countFulfilment(client, previous, current) {
 
 export function installRequests(app, { database, allowed, requirePermission, asyncRoute, hospitals, runMatcher, demoMode }) {
   const institution = requirePermission("request-institution");
+  const management = requirePermission("request-management");
+  const admin = requirePermission("admin");
   const donorAccess = requirePermission("request-donor", (request) => [request.user.donor_ref]);
   const route = (handler) => asyncRoute(async (request, response) => {
     try { await handler(request, response); }
@@ -155,6 +161,11 @@ export function installRequests(app, { database, allowed, requirePermission, asy
     const row = await readRequest(client, request.params.id, lock);
     if (!await ownsRequest(request.user, row)) throw new DonorError(403, "owner", "Only the request owner can access this request.");
     return row;
+  }
+
+  async function managed(client, request, lock = false) {
+    if (await allowed(request.user, "admin")) return readRequest(client, request.params.id, lock);
+    return owned(client, request, lock);
   }
 
   async function requestInput(body, previous = {}, place = {}) {
@@ -184,11 +195,11 @@ export function installRequests(app, { database, allowed, requirePermission, asy
     await audit(client, "request_invited", actor, { requestId: row.id, ref });
   }
 
-  app.get(root, institution, route(async (request, response) => {
+  app.get(root, management, route(async (request, response) => {
     const { rows } = await database.query(`
       SELECT ${requestFields} FROM hospital_request r
-       WHERE r.requester_id = $1 OR (r.requester_id IS NULL AND r.legacy_hospital_id = $2) ORDER BY r.id DESC
-    `, [request.user.id, request.user.hospital_id]);
+       WHERE $3 OR r.requester_id = $1 OR (r.requester_id IS NULL AND r.legacy_hospital_id = $2) ORDER BY r.id DESC
+    `, [request.user.id, request.user.hospital_id, await allowed(request.user, "admin")]);
     response.json((await withProgress(rows)).map(publicRequest));
   }));
 
@@ -202,12 +213,13 @@ export function installRequests(app, { database, allowed, requirePermission, asy
         throw new DonorError(403, "location", "This hospital is not assigned to your account.");
       }
     }
-    const body = place ? { ...request.body, latitude: place.latitude, longitude: place.longitude } : request.body;
-    const fields = await requestInput(body, {}, place);
     const row = await inTransaction(database, async (client) => {
       const { rows: [account] } = await client.query(
-        "SELECT institution_name, institution_address FROM account WHERE id = $1", [request.user.id]
+        `SELECT institution_name, institution_address, institution_latitude AS latitude, institution_longitude AS longitude
+           FROM account WHERE id = $1`, [request.user.id]
       );
+      const location = account.latitude === null ? place : account;
+      const fields = await requestInput(place ? { ...request.body, latitude: location.latitude, longitude: location.longitude } : request.body, {}, location);
       const { rows: [{ id }] } = await client.query(`
         INSERT INTO hospital_request (blood_group, units_needed, urgency, audience, latitude, longitude,
                                       requester_id, requester_name, hospital_name, location_city)
@@ -229,10 +241,10 @@ export function installRequests(app, { database, allowed, requirePermission, asy
     response.status(201).json({ requestId: row.id, status: row.status });
   }));
 
-  app.get(root + "/:id", institution, route(async (request, response) => {
+  app.get(root + "/:id", management, route(async (request, response) => {
     const result = await inTransaction(database, async (client) => {
       await client.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
-      const row = await owned(client, request);
+      const row = await managed(client, request);
       const { rows: responses } = await client.query(`
         SELECT n.donor_ref, d.name, n.targeted_at, n.decision, n.responded_at
           FROM request_response n JOIN donor d ON d.ref = n.donor_ref
@@ -241,7 +253,9 @@ export function installRequests(app, { database, allowed, requirePermission, asy
       `, [row.id]);
       const { rows: contributions } = await client.query(`
         SELECT c.id, c.source_kind, c.donor_ref, COALESCE(c.source_name, d.name, a.institution_name, a.username) AS name,
-               c.units, c.actual_blood_group, c.donation_id, to_char(c.contributed_on, 'YYYY-MM-DD') AS donation_date
+               c.units, c.actual_blood_group, c.donation_id, to_char(c.contributed_on, 'YYYY-MM-DD') AS donation_date,
+               COALESCE((SELECT jsonb_agg(jsonb_build_object('reason', n.reason, 'actor', n.actor_name, 'date', n.recorded_at)
+                          ORDER BY n.id DESC) FROM contribution_annotation n WHERE n.contribution_id = c.id), '[]') AS annotations
           FROM request_contribution c JOIN account a ON a.id = c.source_account_id LEFT JOIN donor d ON d.ref = c.donor_ref
          WHERE c.request_id = $1 ORDER BY c.id DESC
       `, [row.id]);
@@ -250,9 +264,24 @@ export function installRequests(app, { database, allowed, requirePermission, asy
     response.json(result);
   }));
 
-  app.patch(root + "/:id", institution, route(async (request, response) => {
+  app.post(root + "/:id/contributions/:contributionId/annotations", admin, route(async (request, response) => {
+    const reason = input(request.body?.reason);
+    ensure(await runAuth("admin-note", [reason]));
+    await inTransaction(database, async (client) => {
+      const row = await readRequest(client, request.params.id, true);
+      const { rowCount } = await client.query(`
+        INSERT INTO contribution_annotation (contribution_id, actor_id, actor_name, reason)
+        SELECT id, $3, $4, $5 FROM request_contribution WHERE request_id = $1 AND id::text = $2
+      `, [row.id, request.params.contributionId, request.user.id, request.user.username, reason]);
+      if (!rowCount) fail("id", 404);
+      await audit(client, "contribution_annotated", request.user, { requestId: row.id, contributionId: request.params.contributionId });
+    });
+    response.status(201).json({ ok: true });
+  }));
+
+  app.patch(root + "/:id", management, route(async (request, response) => {
     const row = await inTransaction(database, async (client) => {
-      const previous = await owned(client, request, true);
+      const previous = await managed(client, request, true);
       const fields = await requestInput(request.body, previous);
       const changed = await client.query(`
         UPDATE hospital_request SET blood_group = $1, units_needed = $2, urgency = $3, audience = $4,
@@ -269,9 +298,9 @@ export function installRequests(app, { database, allowed, requirePermission, asy
     response.json(publicRequest(row));
   }));
 
-  app.post(root + "/:id/withdraw", institution, route(async (request, response) => {
+  app.post(root + "/:id/withdraw", management, route(async (request, response) => {
     const row = await inTransaction(database, async (client) => {
-      const previous = await owned(client, request, true);
+      const previous = await managed(client, request, true);
       if (previous.status !== "pending") fail("closed", 409);
       await client.query(`
         UPDATE hospital_request SET withdrawn_at = CURRENT_TIMESTAMP, request_revision = request_revision + 1 WHERE id = $1
@@ -317,8 +346,11 @@ export function installRequests(app, { database, allowed, requirePermission, asy
     ];
     return { requestId: row.id, status: row.status, matcherEngine: "c-kd-tree-bounded-heap", notice,
       matches: matches.map((match) => {
-        const { name, city, blood_group, targeted_at } = byRef.get(match.donorRef);
-        return { ...match, name, city, blood_group, invited: Boolean(targeted_at), eligibility: "eligible" };
+        const { name, city, blood_group, targeted_at, latitude, longitude } = byRef.get(match.donorRef);
+        return { ...match, name, city, blood_group,
+          latitude: latitude === null ? null : Number(latitude.toFixed(2)),
+          longitude: longitude === null ? null : Number(longitude.toFixed(2)),
+          invited: Boolean(targeted_at), eligibility: "eligible" };
       }) };
   }
 
@@ -342,6 +374,44 @@ export function installRequests(app, { database, allowed, requirePermission, asy
   }));
 
   const inbox = "/api/request-notifications";
+  app.get("/api/map/institutions", requirePermission("map-directory"), route(async (request, response) => {
+    const result = await inTransaction(database, async (client) => {
+      await client.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
+      const ref = request.user.donor_ref;
+      const donor = await donorFacts(client, ref);
+      const { rows: institutions } = await client.query(`
+        SELECT id, role, is_demo, COALESCE(institution_name, username) AS name, institution_address AS address,
+          institution_latitude AS latitude, institution_longitude AS longitude, location_precision,
+          institution_website AS website, institution_mobile AS mobile, institution_email AS email
+          FROM account WHERE disabled_at IS NULL AND role IN ('hospital', 'blood-bank') AND ($1 OR NOT is_demo)
+          ORDER BY role, name, id
+      `, [demoMode]);
+      const { rows: records } = await client.query(`
+        SELECT ${requestFields}, n.targeted_at, n.decision, n.seen_revision, (c.id IS NOT NULL) AS contributed
+          FROM hospital_request r JOIN account owner ON owner.id = r.requester_id
+          LEFT JOIN request_response n ON n.request_id = r.id AND n.donor_ref = $1
+          LEFT JOIN request_contribution c ON c.request_id = r.id AND c.donor_ref = $1
+         WHERE owner.disabled_at IS NULL AND ($2 OR NOT owner.is_demo) AND
+               r.withdrawn_at IS NULL AND r.status <> 'cancelled' AND r.fulfilled_units < r.units_needed
+      `, [ref, demoMode]);
+      const rows = await withProgress(records);
+      const checks = await lines("request-screens", rows.map((row) => screening(row, donor)));
+      const offers = new Map();
+      rows.forEach((row, i) => {
+        if (checks[i][0] !== "offer" || checks[i][1] !== "ok") return;
+        if (!offers.has(row.requester_id)) offers.set(row.requester_id, []);
+        offers.get(row.requester_id).push(publicRequest(row));
+      });
+      const distances = institutions.length ? (await runAuth("map-distances", [donor.latitude, donor.longitude,
+        ...institutions.flatMap((row) => [row.latitude, row.longitude])], { raw: true })).split(/\r?\n/) : [];
+      if (distances.length !== institutions.length) throw new Error("Incomplete C location distances");
+      return { donor: { latitude: donor.latitude, longitude: donor.longitude }, institutions: institutions.map((site, i) => ({
+        ...site, distance_km: distances[i] === "-" ? null : Number(distances[i]), compatible_requests: offers.get(site.id) ?? []
+      })) };
+    });
+    response.json(result);
+  }));
+
   app.get(inbox, donorAccess, route(async (request, response) => {
     const ref = request.user.donor_ref;
     const { rows } = await database.query(`
