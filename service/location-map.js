@@ -27,6 +27,7 @@ window.createLocationMaps = function ({ api, escapeHtml: esc, heading, showToast
       if (entries.length > 1) map.fitBounds(entries.map((point) => point.coords), { padding: [22, 22], maxZoom: 14 });
       else if (entries.length === 1) map.setView(entries[0].coords, 14);
     }
+    let setPin;
     if (onPick) {
       let selected;
       const select = (coords, changed) => {
@@ -37,31 +38,73 @@ window.createLocationMaps = function ({ api, escapeHtml: esc, heading, showToast
         }
         if (changed) onPick(selected.getLatLng());
       };
-      if (points.length) { select(points[0].coords, false); map.setView(points[0].coords, 14); }
+      setPin = (coords) => {
+        if (coords) { select(coords, false); map.setView(coords, 14); }
+        else {
+          if (selected) map.removeLayer(selected);
+          selected = undefined;
+          map.setView(center, 12);
+        }
+      };
+      setPin(points[0]?.coords);
       map.on("click", ({ latlng }) => select(latlng, true));
-      host.querySelector("[data-clear-pin]").addEventListener("click", () => {
-        if (selected) map.removeLayer(selected);
-        selected = undefined;
-      });
     } else show(points);
+    const resize = new ResizeObserver(() => map.invalidateSize());
+    resize.observe(mapHost);
     const removal = new MutationObserver(() => {
-      if (!mapHost.isConnected) { map.remove(); removal.disconnect(); }
+      if (!mapHost.isConnected) { resize.disconnect(); map.remove(); removal.disconnect(); }
     });
     removal.observe(document.body, { childList: true, subtree: true });
-    return show;
+    return setPin ?? show;
   }
 
   function canvas() {
     return '<div class="location-map" data-map aria-label="Interactive location map"></div><p class="form-help" data-map-status aria-live="polite"></p>';
   }
   function details(site) {
-    const requests = site.compatible_requests.map((row) =>
-      '<li>' + esc(row.blood_group) + ' · ' + esc(row.urgency) + ' · ' + esc(row.remaining_units) + ' units needed</li>').join("");
+    const { group, purpose } = window.bdfRequestLabels;
+    const requests = (site.compatible_requests ?? []).map((row) =>
+      '<li>' + esc(group(row.blood_group)) + ' · ' + window.bdfStatus.badge(row.purpose, purpose(row.purpose)) + ' · ' +
+      (row.remaining_units === null ? esc(row.fulfilled_units) + ' collected · No limit' : esc(row.remaining_units) + ' units needed') + '</li>').join("");
     const website = /^https:\/\//i.test(site.website) ? '<a href="' + esc(site.website) + '" target="_blank" rel="noopener noreferrer">Institution website</a>' : "";
-    return '<strong>' + esc(site.name) + '</strong><p>' + esc(site.address || "Address unavailable") + '</p>' +
+    return '<strong>' + esc(site.name) + '</strong> ' + window.bdfStatus.badge("active", "Active") +
+      '<p>' + esc(site.address || "Address unavailable") + '</p>' +
       [site.is_demo ? "Academic demo account" : "", precision[site.location_precision], site.mobile, site.email,
-        site.distance_km === null ? "" : site.distance_km + " km straight-line"].filter(Boolean).map((line) => '<p>' + esc(line) + '</p>').join("") +
-      website + (requests ? '<ul>' + requests + '</ul>' : '<p>No compatible requests available.</p>');
+        site.distance_km == null ? "" : site.distance_km + " km straight-line"].filter(Boolean).map((line) => '<p>' + esc(line) + '</p>').join("") +
+      website + (requests ? '<ul>' + requests + '</ul>' : site.compatible_requests ? '<p>No compatible requests available.</p>' : '');
+  }
+
+  function picker(host, initial = {}) {
+    let saved = initial;
+    host.innerHTML = '<label>Address<input class="form-input" name="address" maxlength="240"></label>' +
+      canvas() + '<div class="form-grid"><label>Latitude<input class="form-input" name="latitude" inputmode="decimal"></label>' +
+      '<label>Longitude<input class="form-input" name="longitude" inputmode="decimal"></label></div>' +
+      '<div class="form-actions"><button class="button button-secondary" type="button" data-clear-pin>Clear pin</button>' +
+      '<button class="button button-secondary" type="button" data-reset-pin>Reset Location</button></div>';
+    const form = host.closest("form");
+    const { address, latitude, longitude } = form.elements;
+    const setPin = mount(host, [], ({ lat, lng }) => {
+      latitude.value = lat.toFixed(5);
+      longitude.value = lng.toFixed(5);
+    });
+    const coords = (value) => {
+      if (value.latitude === "" || value.longitude === "" || !position(value)) return null;
+      const pair = position(value).map(Number);
+      return Number.isFinite(pair[0]) && Math.abs(pair[0]) <= 90 && Number.isFinite(pair[1]) && Math.abs(pair[1]) <= 180 ? pair : null;
+    };
+    const reset = () => {
+      address.value = saved.address ?? "";
+      latitude.value = saved.latitude ?? "";
+      longitude.value = saved.longitude ?? "";
+      setPin?.(coords(saved));
+    };
+    [latitude, longitude].forEach((field) => field.addEventListener("change", () => {
+      setPin?.(coords({ latitude: latitude.value, longitude: longitude.value }));
+    }));
+    host.querySelector("[data-reset-pin]").onclick = reset;
+    host.querySelector("[data-clear-pin]").onclick = () => { latitude.value = ""; longitude.value = ""; setPin?.(null); };
+    reset();
+    return (next) => { saved = next; reset(); };
   }
 
   async function editor(host, endpoint = "/location", initial, onSave) {
@@ -70,25 +113,19 @@ window.createLocationMaps = function ({ api, escapeHtml: esc, heading, showToast
       if (!host.isConnected) return;
       host.innerHTML = '<section class="panel location-panel"><h2 class="panel-title">Address and map pin</h2>' +
         '<p class="form-help">Set the address and place its pin together. A neighborhood pin is enough for this demonstration.</p>' +
-        '<form><label>Address<input class="form-input" name="address" maxlength="240" value="' + esc(current.address || "") + '"></label>' +
-        canvas() + '<div class="form-grid"><label>Latitude<input class="form-input" name="latitude" inputmode="decimal" value="' +
-        esc(current.latitude ?? "") + '"></label><label>Longitude<input class="form-input" name="longitude" inputmode="decimal" value="' +
-        esc(current.longitude ?? "") + '"></label></div><div class="form-actions">' +
-        '<button class="button" type="submit">Save address and pin</button><button class="button button-secondary" type="button" data-clear-pin>Clear pin</button>' +
-        '</div><p class="form-message error" role="alert"></p></form></section>';
+        '<form><div data-location-picker></div><div class="form-actions">' +
+        '<button class="button" type="submit">Save address and pin</button></div>' +
+        '<p class="form-message error" role="alert"></p></form></section>';
       const form = host.querySelector("form");
-      const coords = position(current);
-      mount(host, coords ? [{ coords }] : [], ({ lat, lng }) => {
-        form.elements.latitude.value = lat.toFixed(5);
-        form.elements.longitude.value = lng.toFixed(5);
-      });
-      form.querySelector("[data-clear-pin]").onclick = () => { form.elements.latitude.value = ""; form.elements.longitude.value = ""; };
+      const setSaved = picker(form.querySelector("[data-location-picker]"), current);
       form.onsubmit = async (event) => {
         event.preventDefault();
         const message = form.querySelector("[role=alert]");
         event.submitter.disabled = true;
         try {
-          await api(endpoint, { method: "PUT", body: JSON.stringify(fields(form)) });
+          const location = Object.fromEntries(Object.entries(fields(form)).map(([key, value]) => [key, value.trim()]));
+          await api(endpoint, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(location) });
+          setSaved(location);
           message.textContent = "";
           showToast("Location updated");
           await onSave?.();
@@ -98,37 +135,44 @@ window.createLocationMaps = function ({ api, escapeHtml: esc, heading, showToast
     } catch (error) { host.textContent = error.message; }
   }
 
-  async function directory(host) {
-    host.innerHTML = heading("Donor", "Institution map", "Find Hospitals and Blood Banks in Bengaluru.", "") +
-      '<section class="panel location-panel"><div class="form-actions"><label>Show <select class="form-input" data-location-filter>' +
+  async function directory(host, role = null) {
+    const title = role === "blood-bank" ? "Blood Banks" : role === "hospital" ? "Hospitals" : "Institution map";
+    host.innerHTML = heading(role ? "Institution directory" : "Donor", title,
+      role === "blood-bank" ? "Current simulated inventory and institution details." : "Active institutions and their locations.", "") +
+      '<section class="panel location-panel"><div class="form-actions">' + (role ? '' : '<label>Show <select class="form-input" data-location-filter>' +
       '<option value="all">All institutions</option><option value="hospital">Hospitals</option><option value="blood-bank">Blood Banks</option>' +
-      '<option value="compatible">Active compatible requests</option></select></label><button class="button button-secondary" data-location-refresh>Refresh map</button></div>' +
-      '<p class="form-help">Red marker: Hospital · Purple marker: Blood Bank · Blue marker: Your location</p>' +
-      canvas() + '<div data-location-list></div></section><div data-location-editor></div>';
+      '<option value="compatible">Active compatible requests</option></select></label>') +
+      '<button class="button button-secondary" data-location-refresh>Refresh map</button></div>' +
+      (role ? '' : '<p class="form-help">Red marker: Hospital · Purple marker: Blood Bank · Blue marker: Your location</p>') +
+      canvas() + '<div data-location-list></div></section>';
     const filter = host.querySelector("[data-location-filter]");
     const list = host.querySelector("[data-location-list]");
     const draw = mount(host, []);
     let data, snapshot;
     const render = () => {
       if (!data) return;
-      const rows = data.institutions.filter((site) => filter.value === "all" || filter.value === site.role ||
+      const rows = data.institutions.filter((site) => !filter || filter.value === "all" || filter.value === site.role ||
         (filter.value === "compatible" && site.compatible_requests.length));
       const points = rows.filter(position).map((site) => ({ coords: position(site), type: site.role, name: site.name, html: details(site) }));
       if (position(data.donor)) points.push({ coords: position(data.donor), type: "donor", name: "Your location" });
       draw?.(points);
-      list.innerHTML = rows.length ? rows.map((site) => '<details class="management-proposal"><summary>' + esc(site.name) +
-        (position(site) ? '' : ' · Location unavailable') + '</summary>' + details(site) + '</details>').join("") : '<p>No institutions match this filter.</p>';
+      const stock = (site) => site.stock ? '<div class="table-wrap"><table><caption>Current inventory</caption>' +
+        '<thead><tr><th scope="col">Blood group</th><th scope="col">Units</th></tr></thead><tbody>' +
+        site.stock.map(({ blood_group, available_units }) => '<tr><td>' + esc(blood_group) + '</td><td>' +
+          window.bdfStatus.stock(available_units) + '</td></tr>').join('') + '</tbody></table></div>' : '';
+      list.innerHTML = rows.length ? rows.map((site) => '<details class="management-proposal"' + (role ? ' open' : '') + '><summary>' + esc(site.name) +
+        (position(site) ? '' : ' · Location unavailable') + '</summary>' + details(site) + stock(site) + '</details>').join("") : '<p>No institutions match this filter.</p>';
     };
     const refresh = async (force = false) => {
       try {
-        const next = await api("/map/institutions");
+        const next = role ? { institutions: await api("/institutions/" + role) } : await api("/map/institutions");
         const serialized = JSON.stringify(next);
         if (host.isConnected && (force || serialized !== snapshot)) { data = next; snapshot = serialized; render(); }
       } catch (error) { list.textContent = error.message; }
     };
-    filter.onchange = render;
+    if (filter) filter.onchange = render;
     host.querySelector("[data-location-refresh]").onclick = () => refresh(true);
-    await Promise.all([refresh(), editor(host.querySelector("[data-location-editor]"), "/location", undefined, () => refresh(true))]);
+    await refresh();
     return refresh;
   }
 
@@ -144,5 +188,5 @@ window.createLocationMaps = function ({ api, escapeHtml: esc, heading, showToast
     mount(host, points);
   }
 
-  return { directory, editor, recommendations };
+  return { directory, editor, picker, recommendations };
 };

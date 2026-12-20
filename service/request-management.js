@@ -1,4 +1,8 @@
 /* global window */
+window.bdfRequestLabels = {
+  group: (group) => group === "ALL" ? "All Blood Groups" : group,
+  purpose: (purpose) => ({ emergency: "Emergency Requirement", normal: "Normal Requirement", camp: "Blood Donation Camp" })[purpose]
+};
 window.createRequestManagement = function ({ api, escapeHtml: esc, heading, showToast }) {
   const root = "/requests";
   const inbox = "/request-notifications";
@@ -12,10 +16,14 @@ window.createRequestManagement = function ({ api, escapeHtml: esc, heading, show
   });
   const button = (label, attrs = "", quiet = true) => '<button type="button" class="button ' +
     (quiet ? 'button-secondary' : '') + '" ' + attrs + '>' + label + '</button>';
-  const status = (row) => '<span class="status ' +
-    (row.status === "fulfilled" ? "available" : row.status === "withdrawn" ? "unavailable" : "pending") + '">' +
-    text(title(row.status)) + '</span>';
-  const progress = (row) => '<strong>' + text(row.fulfilled_units) + '/' + text(row.units_needed) + '</strong>';
+  const { badge, stock } = window.bdfStatus;
+  const status = (row) => badge(row.status === "pending" && row.fulfilled_units ? "partial" : row.status,
+    row.status === "pending" && row.fulfilled_units ? "Partially Fulfilled" : title(row.status));
+  const purposeBadge = (row) => badge(row.purpose, purpose(row.purpose));
+  const { group, purpose } = window.bdfRequestLabels;
+  const progress = (row) => '<strong>' + text(row.fulfilled_units) +
+    (row.units_needed === null ? ' collected' : '/' + text(row.units_needed)) + '</strong>';
+  const remaining = (row) => row.remaining_units === null ? 'No limit' : text(row.remaining_units) + ' remaining';
   const panel = (label, body) => '<section class="panel management-panel"><div class="panel-head"><h2 class="panel-title">' +
     label + '</h2></div><div class="panel-body">' + body + '</div></section>';
   const table = (headings, rows, empty) => '<div class="table-wrap"><table><thead><tr>' +
@@ -28,28 +36,36 @@ window.createRequestManagement = function ({ api, escapeHtml: esc, heading, show
       '</select></label>';
   }
 
-  function requestForm(row, isBank) {
+  function requestForm(row) {
     const editing = Boolean(row);
-    const coordinates = isBank
-      ? '<label class="form-field"><span class="form-label">Origin latitude (optional)</span><input class="form-input" type="number" min="-90" max="90" step="any" name="latitude" value="' +
-        esc(row?.latitude) + '"></label><label class="form-field"><span class="form-label">Origin longitude (optional)</span><input class="form-input" type="number" min="-180" max="180" step="any" name="longitude" value="' +
-        esc(row?.longitude) + '"></label>' : '';
     return '<form data-request-form><div class="form-grid">' +
-      select("blood_group", "Blood group", [["", "Select group"], ...groups.map((group) => [group, group])], row?.blood_group || "") +
-      '<label class="form-field"><span class="form-label">Required units</span><input class="form-input" type="number" min="' +
-      Math.max(1, row?.fulfilled_units || 0) + '" max="100" step="1" name="units_needed" value="' + esc(row?.units_needed) + '" required></label>' +
-      select("urgency", "Urgency", [["routine", "Routine"], ["urgent", "Urgent"], ["emergency", "Emergency"]], row?.urgency || "routine") +
-      select("audience", "Audience", [["general", "General"], ["targeted", "Targeted donors only"]], row?.audience || "general") +
-      coordinates + '</div><p class="form-help">Targeted requests appear only for invited donors. Invite donors from the recommendations.</p>' +
+      select("blood_group", "Blood group", [["", "Select group"], ...groups.map((group) => [group, group]), ["ALL", group("ALL")]], row?.blood_group || "") +
+      select("purpose", "Request Purpose", ["emergency", "normal", "camp"].map((value) => [value, purpose(value)]), row?.purpose || "normal") +
+      '<label class="form-field" data-camp-limit hidden><span class="form-label">Collection limit</span><span>' +
+      '<input type="checkbox" name="no_limit"' + (row?.units_needed === null ? ' checked' : '') + '> No Limit</span></label>' +
+      '<label class="form-field" data-required-units><span class="form-label">Required units</span><input class="form-input" type="number" min="' +
+      Math.max(1, Math.min(100, row?.fulfilled_units || 0)) + '" max="100" step="1" name="units_needed" value="' + esc(row?.units_needed) + '" required></label>' +
+      '</div>' +
       '<div class="form-actions"><button class="button" type="submit">' + (editing ? 'Save request changes' : 'Create request') +
       '</button></div><p role="alert" class="form-message error" data-request-error></p></form>';
   }
 
+  function syncRequestForm(form) {
+    const allGroups = form.elements.blood_group.value === "ALL";
+    if (allGroups) form.elements.purpose.value = "camp";
+    form.elements.purpose.disabled = allGroups;
+    const camp = form.elements.purpose.value === "camp";
+    const unlimited = camp && form.elements.no_limit.checked;
+    form.querySelector("[data-camp-limit]").hidden = !camp;
+    form.querySelector("[data-required-units]").hidden = unlimited;
+    form.elements.units_needed.disabled = unlimited;
+  }
+
   function requestTable(label, rows) {
-    return panel(label, table(["Request", "Blood group", "Urgency", "Progress", "Status", "Created", "Action"],
-      rows.map((row) => '<tr><td>#' + text(row.id) + ' · ' + text(title(row.audience)) + '</td><td>' + text(row.blood_group) +
-        '</td><td>' + text(title(row.urgency)) + '</td><td>' + progress(row) + '</td><td>' + status(row) + '</td><td>' +
-        date(row.created_at) + '</td><td>' + button("Open request", 'data-open="' + esc(row.id) + '"') + '</td></tr>').join(""),
+    return panel(label, table(["Request", "Blood group", "Purpose", "Progress", "Status", "Created", "Action"],
+      rows.map((row) => '<tr><td>#' + text(row.id) + '</td><td>' + text(group(row.blood_group)) +
+        '</td><td>' + purposeBadge(row) + '</td><td>' + progress(row) + '</td><td>' + status(row) + '</td><td>' +
+        date(row.opened_on) + '</td><td>' + button("Open request", 'data-open="' + esc(row.id) + '"') + '</td></tr>').join(""),
       "No requests in this group."));
   }
 
@@ -63,17 +79,18 @@ window.createRequestManagement = function ({ api, escapeHtml: esc, heading, show
         '<button class="button button-secondary" type="submit">Record note</button><p data-request-error role="alert"></p></form>' : "") + '</td></tr>').join(""),
     "No contributions recorded.");
     const responses = table(["Donor", "Invitation", "Response", "Responded"], row.responses.map((entry) =>
-      '<tr><td>' + text(entry.name) + ' · ' + text(entry.donor_ref) + '</td><td>' + (entry.targeted_at ? date(entry.targeted_at) : 'General') +
-      '</td><td>' + text(title(entry.decision) || "Awaiting response") + '</td><td>' + date(entry.responded_at) + '</td></tr>').join(""),
+      '<tr><td>' + text(entry.name) + ' · ' + text(entry.donor_ref) + '</td><td>' + (entry.targeted_at ? date(entry.targeted_on) : 'General') +
+      '</td><td>' + badge(entry.decision || "pending", title(entry.decision) || "Awaiting response") + '</td><td>' + date(entry.responded_on) + '</td></tr>').join(""),
     "No invitations or responses recorded.");
     const bankInvitations = table(["Blood Bank", "Invited units", "Contributed units", "Response"], row.bank_invitations.map((entry) =>
       '<tr><td>' + text(entry.name) + '</td><td>' + text(entry.requested_units) + '</td><td>' +
-      text(entry.contributed_units) + '</td><td>' + text(title(entry.invitation_status)) + '</td></tr>').join(""),
+      text(entry.contributed_units) + '</td><td>' + badge(entry.invitation_status,
+        entry.invitation_status === "partial" ? "Partially Fulfilled" : title(entry.invitation_status)) + '</td></tr>').join(""),
     "No Blood Banks invited.");
     const bankRankings = banks ? table(["Blood Bank", "Location and contact", "Distance", "Compatible stock", "Action"],
       banks.map((entry) => '<tr><td>' + text(entry.name) + '</td><td>' + ([entry.address, entry.mobile, entry.email].filter(Boolean).map(text).join('<br>') || '—') +
         '</td><td>' + (entry.distance_km === null ? 'Unavailable' : text(entry.distance_km.toFixed(1)) + ' km') + '</td><td>' +
-        entry.compatible_stock.map((stock) => text(stock.blood_group) + ' · ' + text(stock.available_units)).join('<br>') +
+        entry.compatible_stock.map((entry) => text(entry.blood_group) + ' · ' + stock(entry.available_units)).join('<br>') +
         '</td><td>' + (entry.invited_units ? 'Invited for ' + text(entry.invited_units) + ' units' :
           '<form data-bank-invitation="' + esc(entry.id) + '"><label class="form-field"><span class="form-label">Units to invite</span>' +
           '<input class="form-input" type="number" step="1" min="1" max="' + esc(row.remaining_units) + '" value="' +
@@ -84,35 +101,38 @@ window.createRequestManagement = function ({ api, escapeHtml: esc, heading, show
       ["Donor", "Blood group", "Distance", "Eligibility", "Action"],
       matches.matches.map((entry) => '<tr><td>' + text(entry.name) + ' · ' + text(entry.donorRef) + '<div class="person-ref">' +
         text(entry.city) + '</div></td><td>' + text(entry.blood_group) + '</td><td>' +
-        (entry.distanceKm === null ? 'Unavailable' : text(entry.distanceKm.toFixed(1)) + ' km') + '</td><td>Eligible</td><td>' +
+        (entry.distanceKm === null ? 'Unavailable' : text(entry.distanceKm.toFixed(1)) + ' km') + '</td><td>' + badge("eligible", "Eligible") + '</td><td>' +
         button("Open donor profile", 'data-profile="' + esc(entry.donorRef) + '"') + ' ' +
-        (entry.invited ? '<span class="status">Invited</span>' : button("Send invitation", 'data-invite="' + esc(entry.donorRef) + '"', false)) +
+        (row.purpose === "camp" ? '' : entry.invited ? badge("info", "Invited") : button("Send invitation", 'data-invite="' + esc(entry.donorRef) + '"', false)) +
         '</td></tr>').join(""), "No eligible donors currently match this request.") : '';
     return heading("Request management", "Request #" + esc(row.id), esc(row.hospital_name) + " · " + esc(row.location_city),
-      button("Back to requests", "data-back")) +
-      panel("Request details", '<div class="management-statuses">' + status(row) + '<span>' + text(row.blood_group) + '</span><span>' +
-        text(title(row.urgency)) + '</span><span>' + progress(row) + ' units</span><span>' + text(row.remaining_units) + ' remaining</span></div>' +
-        '<p class="form-help">Requested by ' + text(row.requester_name || row.hospital_name) + ' · ' + date(row.created_at) + '</p>' +
+      '<div class="form-actions">' + button("Back to requests", "data-back") +
+      (admin ? button("Delete request", "data-delete-request") : "") + '</div>') +
+      panel("Request details", '<div class="management-statuses">' + status(row) + '<span>' + text(group(row.blood_group)) + '</span><span>' +
+        purposeBadge(row) + '</span><span>' + progress(row) + '</span><span>' + remaining(row) + '</span></div>' +
+        '<p class="form-help">Requested by ' + text(row.requester_name || row.hospital_name) + ' · ' + date(row.opened_on) + '</p>' +
         (row.legacy_status === "matched" ? '<p class="form-help">Legacy shortlist recorded. Contributions are listed below.</p>' : "")) +
       (!admin && row.status === "pending" ? panel("Donor recommendations", button("Find donors", "data-rank") + ranked + '<div data-donor-map></div>') : "") +
-      (!admin && !isBank && row.status === "pending" ? panel("Blood Bank recommendations", button("Find Blood Banks", "data-rank-banks") + bankRankings + '<div data-bank-map></div>') : "") +
+      (!admin && !isBank && row.status === "pending" && row.purpose === "emergency" ?
+        panel("Blood Bank recommendations", button("Find Blood Banks", "data-rank-banks") + bankRankings + '<div data-bank-map></div>') : "") +
       panel("Contributions", contributions) + panel("Donor responses", responses) +
       (!isBank ? panel("Blood Bank invitations", bankInvitations) : "") +
-      (row.status === "pending" ? panel("Edit pending request", requestForm(row, isBank) +
-        button("Withdraw request", "data-withdraw")) : "");
+      (row.status === "pending" ? panel("Edit pending request", requestForm(row) +
+        (row.purpose === "camp" ? button("Close campaign", 'data-finish="close"') : '') +
+        button("Withdraw request", 'data-finish="withdraw"')) : "");
   }
 
   function notification(row) {
     const actions = row.visibility === "offer"
       ? '<div class="form-actions">' + (row.can_accept ? button("Accept and record 1 unit", 'data-decision="accepted"', false) : "") +
         button("Reject", 'data-decision="rejected"') + (row.targeted ? "" : button("Ignore", 'data-decision="ignored"')) + '</div>'
-      : row.decision ? '<p><strong>' + text(title(row.decision)) + '</strong>' +
+      : row.decision ? '<p>' + badge(row.decision, title(row.decision)) +
         (row.donation_id ? ' · Donation #' + text(row.donation_id) + ' · ' + date(row.donation_date) : "") + '</p>' : '';
     return '<article class="request-notification" data-request="' + esc(row.id) + '"><div class="availability-line"><strong>' +
-      text(row.hospital_name) + ' · Request #' + text(row.id) + '</strong>' + (row.unread ? '<span class="status pending">Unread</span>' : '') +
-      '</div><p class="form-help">' + text(row.location_city) + ' · ' + text(row.blood_group) + ' · ' + text(title(row.urgency)) + ' · ' +
-      date(row.created_at) + '</p><div class="management-statuses">' + status(row) + '<span>' + text(row.units_needed) + ' requested</span><span>' +
-      text(row.remaining_units) + ' remaining</span></div>' +
+      text(row.hospital_name) + ' · Request #' + text(row.id) + '</strong>' + (row.unread ? badge("info", "Unread") : '') +
+      '</div><p class="form-help">' + text(row.location_city) + ' · ' + text(group(row.blood_group)) + ' · ' + purposeBadge(row) + ' · ' +
+      date(row.opened_on) + '</p><div class="management-statuses">' + status(row) + '<span>' + progress(row) + '</span><span>' +
+      remaining(row) + '</span></div>' +
       (row.visibility === "offer" && row.reason ? '<p class="form-help">' + esc(row.reason) + '</p>' : "") +
       (row.can_accept ? '<p class="form-help">For this demo, acceptance immediately records one completed donation.</p>' : '') +
       actions + (row.unread ? button("Mark read", "data-read") : "") + '<p role="alert" class="form-message error" data-notice-error></p></article>';
@@ -163,7 +183,15 @@ window.createRequestManagement = function ({ api, escapeHtml: esc, heading, show
     let previous = "";
     const refresh = async (reloadRecommendations = false) => {
       const url = requestUrl(selected);
-      const data = await api(selected ? url : root);
+      let data;
+      try { data = await api(selected ? url : root); }
+      catch (error) {
+        if (!selected || error.status !== 404) throw error;
+        selected = null;
+        ranks = banks = null;
+        onSelect(null);
+        data = await api(root);
+      }
       if (!container.isConnected) return;
       if (selected && data.status !== "pending") { ranks = null; banks = null; }
       if (selected && reloadRecommendations) {
@@ -181,13 +209,19 @@ window.createRequestManagement = function ({ api, escapeHtml: esc, heading, show
       }
       else {
         container.innerHTML = heading("Request management", "Blood requests", "Track requests, responses and contributions.", "") +
-          (admin ? "" : panel("Create request", requestForm(null, user.role === "blood-bank"))) +
+          (admin ? "" : panel("Create request", requestForm(null))) +
           requestTable("Pending requests", data.filter((row) => row.status === "pending")) +
           requestTable("Fulfilled requests", data.filter((row) => row.status === "fulfilled")) +
-          requestTable("Withdrawn requests", data.filter((row) => row.status === "withdrawn"));
+          requestTable("Closed and withdrawn requests", data.filter((row) => ["closed", "withdrawn"].includes(row.status))) +
+          (data.some((row) => row.status === "scheduled") ? requestTable("Later application dates", data.filter((row) => row.status === "scheduled")) : "");
       }
+      container.querySelectorAll("[data-request-form]").forEach(syncRequestForm);
     };
     container.addEventListener("input", () => { dirty = true; });
+    container.addEventListener("change", (event) => {
+      const form = event.target.closest("[data-request-form]");
+      if (form) syncRequestForm(form);
+    });
     container.addEventListener("submit", async (event) => {
       if (!event.target.matches("[data-request-form], [data-bank-invitation], [data-contribution-note]")) return;
       event.preventDefault();
@@ -213,6 +247,9 @@ window.createRequestManagement = function ({ api, escapeHtml: esc, heading, show
           showToast("Blood Bank invited.");
           return;
         }
+        data.purpose = form.elements.purpose.value;
+        if (data.no_limit) data.units_needed = null;
+        delete data.no_limit;
         const result = await write(selected ? requestUrl(selected) : root, selected ? "PATCH" : "POST", data);
         selected = selected || result.requestId;
         ranks = null;
@@ -240,12 +277,18 @@ window.createRequestManagement = function ({ api, escapeHtml: esc, heading, show
           ranks = await api(url + "/recommendations");
           showToast("Invitation sent.");
         } else if (data.profile) { openProfile(data.profile); return; }
-        else if (data.withdraw !== undefined) {
-          if (!window.confirm("Withdraw this request and retain recorded contributions?")) return;
-          await write(url + "/withdraw", "POST");
+        else if (data.deleteRequest !== undefined) {
+          if (!window.confirm("Permanently delete this request and its invitations and contributions? Recorded donations and stock movements will be retained.")) return;
+          await write(url, "DELETE", { confirmation: String(selected) });
+          selected = ranks = banks = null;
+          showToast("Request deleted.");
+        }
+        else if (data.finish) {
+          if (!window.confirm((data.finish === "close" ? "Close this campaign" : "Withdraw this request") + " and retain recorded contributions?")) return;
+          await write(url + "/" + data.finish, "POST");
           ranks = null;
           banks = null;
-          showToast("Request withdrawn.");
+          showToast(data.finish === "close" ? "Campaign closed." : "Request withdrawn.");
         } else return;
         onSelect(selected);
         await refresh();

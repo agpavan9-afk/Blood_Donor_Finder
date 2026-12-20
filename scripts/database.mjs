@@ -4,7 +4,7 @@ import { createDatabase, inTransaction, loadLocalEnvironment, logDatabaseError }
 import { seedBengaluru } from "./bengaluru-seed.mjs";
 
 async function migrate(pool) {
-  const migrations = [[1, "001-initial.sql"], [2, "002-accounts.sql"], [3, "003-donor-management.sql"], [4, "004-blood-requests.sql"], [5, "005-bank-inventory.sql"], [6, "006-bengaluru.sql"]];
+  const migrations = [[1, "001-initial.sql"], [2, "002-accounts.sql"], [3, "003-donor-management.sql"], [4, "004-blood-requests.sql"], [5, "005-bank-inventory.sql"], [6, "006-bengaluru.sql"], [7, "007-application-date-and-campaigns.sql"], [8, "008-admin-records-and-location.sql"]];
   await inTransaction(pool, async (client) => {
     await client.query("SELECT pg_advisory_xact_lock(hashtext('blood_donor_finder:migrate'), hashtext(current_schema()))");
     await client.query("CREATE TABLE IF NOT EXISTS schema_migration (version INTEGER PRIMARY KEY)");

@@ -1,13 +1,14 @@
 import { runAuth } from "./auth-engine.mjs";
 import { inTransaction } from "./database.mjs";
 import { DonorError } from "./donors.mjs";
+import { applicationDate } from "./application-date.mjs";
 
 const groups = ["O-", "O+", "A-", "A+", "B-", "B+", "AB-", "AB+"];
-const todaySql = "to_char(clock_timestamp() AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD')";
 const api = "/api/bank";
-const conflict = new Set(["closed", "capacity", "already-invited", "invitation-closed", "submission-conflict", "insufficient-stock", "stock-overflow"]);
+const conflict = new Set(["closed", "capacity", "already-invited", "invitation-closed", "submission-conflict", "insufficient-stock", "stock-overflow", "stock-chronology"]);
 const messages = {
   "bank-role": "Only Hospitals can invite Blood Banks to contribute.",
+  "invitation-purpose": "Only emergency Hospital requests can invite Blood Banks.",
   "blood-group": "Select a supported blood group.",
   quantity: "Enter a positive whole number within the allowed range.",
   closed: "This request is fulfilled or withdrawn.",
@@ -20,7 +21,8 @@ const messages = {
   "insufficient-stock": "There is not enough compatible stock for this operation.",
   "stock-overflow": "This adjustment exceeds the stock limit for the group.",
   "stock-reason": "Enter a reason of up to 240 UTF-8 bytes.",
-  "stock-date": "Enter a valid transaction date no later than today.",
+  "stock-date": "Enter a valid transaction date no later than the application date.",
+  "stock-chronology": "This date is before a recorded stock movement for this blood group.",
   "stock-direction": "Choose to add or remove stock.",
   coordinates: "Enter both valid coordinates, or clear both.",
   invalid: "Invalid Blood Bank data."
@@ -28,7 +30,7 @@ const messages = {
 
 function ensure(code) {
   if (code === "ok") return;
-  throw new DonorError(conflict.has(code) ? 409 : code === "bank-role" ? 403 : 400, code, messages[code]);
+  throw new DonorError(conflict.has(code) ? 409 : ["bank-role", "invitation-purpose"].includes(code) ? 403 : 400, code, messages[code]);
 }
 
 function field(value) {
@@ -51,10 +53,14 @@ async function balanceForUpdate(client, bank, group) {
 }
 
 export async function movementPlan(client, change) {
-  const today = change.today ?? (await client.query(`SELECT ${todaySql} AS today`)).rows[0].today;
+  const today = change.today ?? (await applicationDate(client, true)).date;
   const date = change.date ?? today;
   const current = change.current ?? await balanceForUpdate(client, change.bank, change.group);
-  const answer = await runAuth("bank-movement", [change.group, change.direction, change.quantity, current, change.reason, date, today]);
+  const { rows: [{ latest }] } = await client.query(`
+    SELECT to_char(MAX(transaction_date), 'YYYY-MM-DD') AS latest
+      FROM bank_stock_transaction WHERE bank_id = $1 AND blood_group = $2
+  `, [change.bank, change.group]);
+  const answer = await runAuth("bank-movement", [change.group, change.direction, change.quantity, current, change.reason, date, today, latest]);
   const [verdict, delta, after] = answer.split("\t");
   ensure(verdict);
   return { ...change, date, delta, after };
@@ -66,10 +72,10 @@ export async function applyMovement(client, plan) {
   `, [plan.after, plan.bank, plan.group]);
   await client.query(`
     INSERT INTO bank_stock_transaction (bank_id, blood_group, actor_id, actor_name, kind, quantity_change,
-      balance_after, reason, transaction_date, request_id, donation_id, contribution_id)
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::date, $10, $11, $12)
+      balance_after, reason, transaction_date, request_id, donation_id, contribution_id, reverses_transaction_id)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::date, $10, $11, $12, $13)
   `, [plan.bank, plan.group, plan.actor.id, plan.actor.username, plan.kind, plan.delta,
-    plan.after, plan.reason, plan.date, plan.requestId ?? null, plan.donationId ?? null, plan.contributionId ?? null]);
+    plan.after, plan.reason, plan.date, plan.requestId ?? null, plan.donationId ?? null, plan.contributionId ?? null, plan.reversesId ?? null]);
 }
 
 export async function creditBankDonation(client, row, actor, group, donationId, contributionId, date) {
@@ -82,9 +88,16 @@ export async function creditBankDonation(client, row, actor, group, donationId, 
   await applyMovement(client, plan);
 }
 
-async function bankBalance(client, bank) {
+const datedStock = (bank, day) => `(
+  SELECT jsonb_object_agg(s.blood_group, GREATEST(0, s.available_units - COALESCE(
+    (SELECT sum(t.quantity_change) FROM bank_stock_transaction t
+      WHERE t.bank_id = s.bank_id AND t.blood_group = s.blood_group AND t.transaction_date > ${day}::date), 0)))
+    FROM bank_stock s WHERE s.bank_id = ${bank}
+)`;
+
+async function bankBalance(client, bank, date) {
   const { rows: [{ stock }] } = await client.query(
-    "SELECT jsonb_object_agg(blood_group, available_units) AS stock FROM bank_stock WHERE bank_id = $1", [bank]
+    `SELECT ${datedStock("$1", "$2")} AS stock`, [bank, date]
   );
   return counts(stock);
 }
@@ -108,7 +121,8 @@ async function options(entries, stock) {
 export async function bankResponses(client, row) {
   const { rows } = await client.query(`
     SELECT i.bank_id, COALESCE(a.institution_name, a.username) AS name, i.requested_units, i.contributed_units,
-           i.invited_at, i.responded_at, i.rejected_at
+           i.invited_at, i.responded_at, i.rejected_at, to_char(i.invited_on, 'YYYY-MM-DD') AS invited_on,
+           to_char(i.responded_on, 'YYYY-MM-DD') AS responded_on
       FROM bank_invitation i JOIN account a ON a.id = i.bank_id WHERE i.request_id = $1
      ORDER BY i.invited_at DESC, i.bank_id
   `, [row.id]);
@@ -124,6 +138,23 @@ export function installBanks(app, {
   const hospitalAccess = requirePermission("bank-hospital");
 
   const admin = requirePermission("admin");
+  app.get("/api/institutions/:role", requirePermission("institution-directory", (request) => ["", request.params.role]),
+    route(async (request, response) => {
+      const role = request.params.role;
+      const { date } = await applicationDate(database);
+      const { rows } = await database.query(`
+        SELECT a.id, a.role, a.is_demo, COALESCE(a.institution_name, a.username) AS name,
+          a.institution_address AS address, a.institution_website AS website,
+          a.institution_mobile AS mobile, a.institution_email AS email,
+          a.institution_latitude AS latitude, a.institution_longitude AS longitude, a.location_precision,
+          CASE WHEN a.role = 'blood-bank' THEN ${datedStock("a.id", "$3")} END AS balances
+        FROM account a WHERE a.disabled_at IS NULL AND a.role = $1 AND ($2 OR NOT a.is_demo)
+        ORDER BY name, a.id
+      `, [role, demoMode, date]);
+      response.json(rows.map(({ balances, ...account }) => ({
+        ...account, stock: role === "blood-bank" ? stockRows(counts(balances)) : null
+      })));
+    }));
   async function bankTarget(client, request) {
     if (!request.params.bankId) return request.user.id;
     const { rows: [target] } = await client.query("SELECT id, role FROM account WHERE id::text = $1", [request.params.bankId]);
@@ -137,17 +168,19 @@ export function installBanks(app, {
     const result = await inTransaction(database, async (client) => {
       await client.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
       const bank = await bankTarget(client, request);
-      const stock = stockRows(await bankBalance(client, bank));
+      const { date: today } = await applicationDate(client);
+      const stock = stockRows(await bankBalance(client, bank, today));
       const { rows: history } = await client.query(`
         SELECT id, blood_group, kind, quantity_change, balance_after, reason, actor_name, recorded_at,
-               to_char(transaction_date, 'YYYY-MM-DD') AS transaction_date, request_id, donation_id, contribution_id
+               to_char(transaction_date, 'YYYY-MM-DD') AS transaction_date, request_id, donation_id, contribution_id,
+               removed_request_id, removed_donation_id, removed_contribution_id, reverses_transaction_id
           FROM bank_stock_transaction WHERE bank_id = $1 ORDER BY transaction_date DESC, id DESC
       `, [bank]);
       const { rows: [location] } = await client.query(`
-        SELECT institution_latitude AS latitude, institution_longitude AS longitude, ${todaySql} AS today
+        SELECT institution_latitude AS latitude, institution_longitude AS longitude
           FROM account WHERE id = $1
       `, [bank]);
-      return { stock, history, ...location };
+      return { stock, history, ...location, today };
     });
     response.json(result);
   });
@@ -183,17 +216,19 @@ export function installBanks(app, {
 
   app.get("/api/requests/:id/bank-recommendations", hospitalAccess, route(async (request, response) => {
     const row = await owned(database, request);
+    ensure(await runAuth("request-invitation-kind", [row.purpose, "bank", request.user.role]));
     if (row.status !== "pending") ensure("closed");
     const { rows } = await database.query(`
       SELECT a.id, COALESCE(a.institution_name, a.username) AS name, a.institution_address AS address,
              a.institution_mobile AS mobile, a.institution_email AS email,
              a.institution_latitude AS latitude, a.institution_longitude AS longitude,
              i.requested_units AS invited_units,
-             (SELECT jsonb_object_agg(blood_group, available_units) FROM bank_stock WHERE bank_id = a.id) AS stock
+             ${datedStock("a.id", "$3")} AS stock
         FROM account a LEFT JOIN bank_invitation i ON i.bank_id = a.id AND i.request_id = $1
        WHERE a.role = 'blood-bank' AND a.disabled_at IS NULL AND ($2 OR NOT a.is_demo)
-    `, [row.id, demoMode]);
-    const ranked = await runAuth("bank-rank", [row.blood_group, row.remaining_units, row.latitude, row.longitude,
+    `, [row.id, demoMode, row.application_date]);
+    const origin = row.institution_pin ?? row;
+    const ranked = await runAuth("bank-rank", [row.blood_group, row.remaining_units, origin.latitude, origin.longitude,
       ...rows.flatMap((entry) => [entry.id, entry.latitude, entry.longitude, ...counts(entry.stock)])
     ], { raw: true });
     if (ranked === "invalid") ensure("invalid");
@@ -208,6 +243,7 @@ export function installBanks(app, {
     const bank = field(request.body?.bank_id), quantity = field(request.body?.quantity);
     await inTransaction(database, async (client) => {
       const row = await owned(client, request, true);
+      ensure(await runAuth("request-invitation-kind", [row.purpose, "bank", request.user.role]));
       const { rows: [recipient] } = await client.query(
         "SELECT id, role, is_demo FROM account WHERE id::text = $1 AND disabled_at IS NULL", [bank]
       );
@@ -216,12 +252,13 @@ export function installBanks(app, {
         "SELECT requested_units FROM bank_invitation WHERE request_id = $1 AND bank_id = $2", [row.id, recipient.id]
       );
       const verdict = await runAuth("bank-invite", [row.owner_role, recipient.role, row.status, quantity,
-        row.remaining_units, existing?.requested_units, row.blood_group, ...await bankBalance(client, recipient.id)]);
+        row.remaining_units, existing?.requested_units, row.blood_group, ...await bankBalance(client, recipient.id, row.application_date)]);
       if (verdict === "repeat") return;
       ensure(verdict);
       await client.query(`
-        INSERT INTO bank_invitation (request_id, bank_id, invited_by, requested_units) VALUES ($1, $2, $3, $4)
-      `, [row.id, recipient.id, request.user.id, quantity]);
+        INSERT INTO bank_invitation (request_id, bank_id, invited_by, requested_units, invited_on) VALUES ($1, $2, $3, $4, $5)
+      `, [row.id, recipient.id, request.user.id, quantity, row.application_date]);
+      await client.query("UPDATE hospital_request SET activity_on = $2::date WHERE id = $1", [row.id, row.application_date]);
       await audit(client, "bank_invited", request.user, { requestId: row.id, bankId: recipient.id, quantity: Number(quantity) });
     });
     response.status(201).json({ ok: true });
@@ -231,16 +268,18 @@ export function installBanks(app, {
     const result = await inTransaction(database, async (client) => {
       await client.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
       const bank = request.user.id;
+      const { date } = await applicationDate(client);
       const { rows } = await client.query(`
-        SELECT ${requestFields}, i.requested_units, i.contributed_units, i.invited_at, i.responded_at, i.rejected_at, i.seen_revision
+        SELECT ${requestFields}, i.requested_units, i.contributed_units, i.invited_at, i.responded_at, i.rejected_at, i.seen_revision,
+               to_char(i.invited_on, 'YYYY-MM-DD') AS invited_on, to_char(i.responded_on, 'YYYY-MM-DD') AS responded_on
           FROM bank_invitation i JOIN hospital_request r ON r.id = i.request_id
          WHERE i.bank_id = $1 ORDER BY i.invited_at DESC, i.request_id DESC
       `, [bank]);
-      const requests = await withProgress(rows);
-      const screen = await options(requests, await bankBalance(client, bank));
+      const requests = await withProgress(rows, date);
+      const screen = await options(requests, await bankBalance(client, bank, date));
       const notifications = requests.map((row, i) => ({
         ...publicRequest(row), requested_units: row.requested_units, contributed_units: row.contributed_units,
-        invited_at: row.invited_at, responded_at: row.responded_at, ...screen[i]
+        invited_at: row.invited_at, responded_at: row.responded_at, invited_on: row.invited_on, responded_on: row.responded_on, ...screen[i]
       }));
       return { unread: notifications.filter((row) => row.unread).length, notifications };
     });
@@ -258,6 +297,7 @@ export function installBanks(app, {
     if (invitation.disabled_at || !await ownsRequest(invitation, row)) {
       throw new DonorError(403, "owner", "This invitation is no longer authorized by the request owner.");
     }
+    ensure(await runAuth("request-invitation-kind", [row.purpose, "bank", row.owner_role]));
     return { row, invitation };
   }
 
@@ -287,9 +327,10 @@ export function installBanks(app, {
       if (verdict === "repeat") return;
       ensure(verdict);
       await client.query(`
-        UPDATE bank_invitation SET rejected_at = CURRENT_TIMESTAMP, responded_at = CURRENT_TIMESTAMP, seen_revision = $1
+        UPDATE bank_invitation SET rejected_at = CURRENT_TIMESTAMP, responded_at = CURRENT_TIMESTAMP, seen_revision = $1, responded_on = $4::date
          WHERE request_id = $2 AND bank_id = $3
-      `, [row.request_revision, row.id, request.user.id]);
+      `, [row.request_revision, row.id, request.user.id, row.application_date]);
+      await client.query("UPDATE hospital_request SET activity_on = $2::date WHERE id = $1", [row.id, row.application_date]);
       await audit(client, "bank_invitation_rejected", request.user, { requestId: row.id });
     });
     response.json({ ok: true });
@@ -317,7 +358,7 @@ export function installBanks(app, {
         row.blood_group, group, quantity, balance, key]));
       const plan = await movementPlan(client, {
         bank, group, quantity, current: balance, direction: "remove", reason: "Hospital request contribution",
-        kind: "request-transfer", requestId: row.id, actor: request.user
+        kind: "request-transfer", requestId: row.id, actor: request.user, today: row.application_date
       });
       const { rows: [{ id }] } = await client.query(`
         INSERT INTO request_contribution (request_id, source_kind, source_account_id, actual_blood_group,
@@ -327,17 +368,18 @@ export function installBanks(app, {
       `, [row.id, group, plan.date, quantity, key, bank]);
       await applyMovement(client, { ...plan, contributionId: id });
       const updated = await client.query(`
-        UPDATE hospital_request SET fulfilled_units = fulfilled_units + $1, request_revision = request_revision + 1
+        UPDATE hospital_request SET fulfilled_units = fulfilled_units + $1, request_revision = request_revision + 1, activity_on = $3::date
          WHERE id = $2 AND fulfilled_units + $1 <= units_needed AND withdrawn_at IS NULL AND status <> 'cancelled'
         RETURNING request_revision
-      `, [quantity, row.id]);
+      `, [quantity, row.id, row.application_date]);
       if (!updated.rowCount) ensure("closed");
       const change = await client.query(`
-        UPDATE bank_invitation SET contributed_units = contributed_units + $1, responded_at = CURRENT_TIMESTAMP, seen_revision = $2
+        UPDATE bank_invitation SET contributed_units = contributed_units + $1, responded_at = CURRENT_TIMESTAMP,
+          seen_revision = $2, responded_on = $5::date
          WHERE request_id = $3 AND bank_id = $4 AND contributed_units + $1 <= requested_units AND rejected_at IS NULL
-      `, [quantity, updated.rows[0].request_revision, row.id, bank]);
+      `, [quantity, updated.rows[0].request_revision, row.id, bank, row.application_date]);
       if (!change.rowCount) ensure("invitation-closed");
-      const next = await readRequest(client, String(row.id));
+      const next = await readRequest(client, String(row.id), false, row.application_date);
       await countFulfilment(client, row, next);
       await audit(client, "bank_contribution", request.user, { requestId: row.id, contributionId: id, group, quantity: Number(quantity) });
       return { contributionId: id, status: next.status };

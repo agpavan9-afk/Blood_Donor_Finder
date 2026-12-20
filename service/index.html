@@ -30,10 +30,28 @@
     }
     .location-map { height: clamp(230px, 45vw, 390px); min-width: 0; margin: 12px 0; background: #edf1f3; border-radius: 6px; }
     .location-panel { padding: 16px; margin-bottom: 16px; }
+    [data-location-picker] { grid-column: 1 / -1; }
+    .available-donors { max-height: 540px; overflow: auto; }
+    .invitation-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(135px, 1fr)); gap: 10px; margin: 12px 0; }
+    .invitation-metrics div { padding: 8px; border: 1px solid var(--line); border-radius: 6px; }
+    .invitation-metrics dt { font-size: .85rem; color: var(--muted); }
+    .invitation-metrics dd { margin: 3px 0 0; font-size: 1.2rem; font-weight: 700; }
+    .invitation-progress { width: 100%; accent-color: #176141; }
+    .status[class*="status-"] { padding: 2px 7px; border-radius: 5px; font-weight: 650; }
+    .status.status-green { color: #15573d; background: #e6f5ec; }
+    .status.status-red { color: #8b2233; background: #fbe9eb; }
+    .status.status-amber { color: #754400; background: #fff1d4; }
+    .status.status-blue { color: #154d82; background: #e5f1fd; }
+    .status.status-purple { color: #593486; background: #f0e8fa; }
+    .status.status-grey { color: #46515c; background: #edf0f2; }
     .location-panel .form-actions { flex-wrap: wrap; }
     .location-pin span { display: block; width: 20px; height: 20px; border: 2px solid white; border-radius: 50%; box-shadow: 0 1px 5px #27374180; background: #ae283b; }
     .location-pin.bank span { background: #663fb3; border-radius: 5px; }
     .location-pin.donor span { background: #1e63ae; }
+    .application-calendar { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 14px; }
+    .application-calendar label { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    .application-calendar input { width: auto; }
+    [data-request-form] [hidden] { display: none; }
     * { box-sizing: border-box; }
     body { margin: 0; min-width: 320px; color: var(--ink); background: var(--canvas); font-size: 14px; line-height: 1.5; }
     button, input, select { font: inherit; }
@@ -248,6 +266,7 @@
       </div>
       <p class="nav-label">Workspace</p>
       <nav class="nav-list" aria-label="Workspace sections">
+        <button class="nav-button" type="button" data-view="bank-inbox" id="bank-notification-nav">Hospital Invitations</button>
         <button class="nav-button" type="button" data-view="overview" aria-current="page">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="3.5" width="7" height="7" rx="1"/><rect x="13.5" y="3.5" width="7" height="7" rx="1"/><rect x="3.5" y="13.5" width="7" height="7" rx="1"/><rect x="13.5" y="13.5" width="7" height="7" rx="1"/></svg>Overview
         </button>
@@ -263,12 +282,13 @@
         <button class="nav-button" type="button" data-view="hospitals">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20.5h16M6.5 20.5V6a2 2 0 0 1 2-2h7a2 2 0 0 1 2 2v14.5M10 8h4M12 6v4M9.5 14h1M13.5 14h1M9.5 17h1M13.5 17h1"/></svg>Hospitals
         </button>
-        <button class="nav-button" type="button" data-view="institution">Institution profile</button>
+        <button class="nav-button" type="button" data-view="blood-banks">Blood Banks</button>
+        <button class="nav-button" type="button" data-view="account">Account Details</button>
         <button class="nav-button" type="button" data-view="map">Institution map</button>
         <button class="nav-button" type="button" data-view="admin">Admin dashboard</button>
         <button class="nav-button" type="button" data-view="notifications" id="request-notification-nav">Request notifications</button>
         <button class="nav-button" type="button" data-view="inventory">Inventory</button>
-        <button class="nav-button" type="button" data-view="bank-inbox" id="bank-notification-nav">Hospital invitations</button>
+        <button class="nav-button" type="button" data-view="institution">Institution Profile</button>
       </nav>
       <div class="side-bottom">
         <div class="environment">
@@ -288,11 +308,13 @@
         </div>
       </header>
       <main id="main" tabindex="-1">
+        <div id="application-calendar"></div>
         <div id="content" aria-live="polite"><div class="loading">Loading workspace…</div></div>
       </main>
     </div>
   </div>
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <script src="/status.js"></script>
   <script src="/donor-management.js"></script>
   <script src="/request-management.js"></script>
   <script src="/bank-management.js"></script>
@@ -306,8 +328,8 @@
     const toast = document.getElementById('toast');
     const serviceState = document.getElementById('service-state');
     const serviceLabel = document.getElementById('service-label');
-    const pageLabels = { overview: 'Overview', requests: 'Requests', donors: 'Donor registry', donor: 'Donor dashboard', map: 'Institution map', hospitals: 'Hospitals', institution: 'Institution profile', notifications: 'Request notifications', inventory: 'Inventory', 'bank-inbox': 'Hospital invitations', admin: 'Admin dashboard' };
-    const state = { view: 'overview', donors: [], hospitals: [], requestId: null, focusDonorRef: null, refreshView: null };
+    const pageLabels = { overview: 'Overview', requests: 'Requests', donors: 'Donor registry', donor: 'Donor dashboard', account: 'Account Details', map: 'Institution map', hospitals: 'Hospitals', 'blood-banks': 'Blood Banks', institution: 'Institution Profile', notifications: 'Request notifications', inventory: 'Inventory', 'bank-inbox': 'Hospital Invitations', admin: 'Admin dashboard' };
+    const state = { view: 'overview', donors: [], banks: [], requestId: null, focusDonorRef: null, refreshView: null };
     let toastTimer;
 
     function escapeHtml(value) {
@@ -329,7 +351,11 @@
       const type = response.headers.get('content-type') || '';
       const data = type.includes('application/json') ? await response.json() : null;
       if (response.status === 401 && state.user) location.replace(loginPath(state.user.role));
-      if (!response.ok) throw new Error(data && data.error ? data.error : 'The service returned an error (' + response.status + ').');
+      if (!response.ok) {
+        const error = new Error(data && data.error ? data.error : 'The service returned an error (' + response.status + ').');
+        error.status = response.status;
+        throw error;
+      }
       return data;
     }
     function setService(online) {
@@ -344,18 +370,18 @@
         return;
       }
       if (state.user.role !== 'hospital') {
-        state.view = state.user.role === 'blood-bank' ? 'donors' : state.user.role;
+        state.view = state.user.role === 'blood-bank' ? 'bank-inbox' : state.user.role;
         setService(true);
         render();
         return;
       }
       const results = await Promise.allSettled([
         api('/donors'),
-        api('/hospitals'),
+        api('/institutions/blood-bank'),
         api('/health')
       ]);
       if (results[0].status === 'fulfilled') state.donors = Array.isArray(results[0].value) ? results[0].value : [];
-      if (results[1].status === 'fulfilled') state.hospitals = Array.isArray(results[1].value) ? results[1].value : [];
+      if (results[1].status === 'fulfilled') state.banks = results[1].value;
       setService(results.some(function (result) { return result.status === 'fulfilled'; }));
       render();
     }
@@ -380,9 +406,9 @@
         return { group: group, total: state.donors.filter(function (donor) { return donor.blood_group === group; }).length };
       });
       const max = Math.max(1, ...byGroup.map(function (item) { return item.total; }));
-      const recent = state.donors.filter(function (donor) { return Number(donor.available) === 1; }).slice(0, 5);
-      const recentRows = recent.length ? recent.map(function (donor) {
-        return '<tr><td><div class="person-cell"><span class="person-initial" aria-hidden="true">' + escapeHtml(initials(donor.name)) + '</span><div><div class="person-name">' + escapeHtml(donor.name) + '</div><div class="person-ref">Ref ' + escapeHtml(donor.ref) + '</div></div></div></td><td><span class="group-chip">' + escapeHtml(donor.blood_group) + '</span></td><td>' + escapeHtml(donor.city) + '</td><td><span class="status available">Available</span></td></tr>';
+      const availableDonors = state.donors.filter(function (donor) { return Number(donor.available) === 1; });
+      const availableRows = availableDonors.length ? availableDonors.map(function (donor) {
+        return '<tr><td><div class="person-cell"><span class="person-initial" aria-hidden="true">' + escapeHtml(initials(donor.name)) + '</span><div><div class="person-name">' + escapeHtml(donor.name) + '</div><div class="person-ref">Ref ' + escapeHtml(donor.ref) + '</div></div></div></td><td><span class="group-chip">' + escapeHtml(donor.blood_group) + '</span></td><td>' + escapeHtml(donor.city) + '</td><td>' + window.bdfStatus.badge('available', 'Available') + '</td></tr>';
       }).join('') : '<tr><td colspan="4" class="table-empty">No donors are currently marked available.</td></tr>';
       const bloodRows = byGroup.map(function (item) {
         return '<div class="blood-row"><span class="blood-type">' + item.group + '</span><div class="bar-track" aria-hidden="true"><div class="bar-fill" style="width:' + Math.round(item.total / max * 100) + '%"></div></div><span class="blood-count">' + item.total + '</span><span class="blood-note">registered</span></div>';
@@ -391,22 +417,14 @@
       return heading('Hospital coordination', 'Overview', 'A current view of the donor records and request activity in this local pilot.', '<button class="button" type="button" data-go="requests"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>New request</button>') +
         '<div class="metrics">' +
           metric('Registered donors', state.donors.length, 'Records in the local directory', icons.people) +
-          metric('Marked available', available, 'Donor availability flag is on', icons.available) +
-          metric('Hospital locations', state.hospitals.length, 'Locations configured in this pilot', icons.hospital) +
+          metric('Available donors', available, 'Eligible with availability enabled', icons.available) +
+          metric('Blood Banks', state.banks.length, 'Active in the institution directory', icons.hospital) +
         '</div>' +
         '<div class="content-grid">' +
-          '<section class="panel"><div class="panel-head"><div><h2 class="panel-title">Available donor records</h2><p class="panel-subtitle">Sample of donors marked available in the local directory</p></div>' + sectionButton('Open registry', 'donors') + '</div><div class="table-wrap"><table><caption class="visually-hidden">Available donor records</caption><thead><tr><th scope="col">Donor</th><th scope="col">Blood group</th><th scope="col">City</th><th scope="col">Availability</th></tr></thead><tbody>' + recentRows + '</tbody></table></div></section>' +
+          '<section class="panel"><div class="panel-head"><div><h2 class="panel-title">Available donors</h2></div>' + sectionButton('Open registry', 'donors') + '</div><div class="table-wrap available-donors" tabindex="0" aria-label="Available donors"><table><caption class="visually-hidden">Available donor records</caption><thead><tr><th scope="col">Donor</th><th scope="col">Blood group</th><th scope="col">City</th><th scope="col">Availability</th></tr></thead><tbody>' + availableRows + '</tbody></table></div></section>' +
           '<div><section class="panel"><div class="panel-head"><div><h2 class="panel-title">Directory by blood group</h2><p class="panel-subtitle">Registered records by ABO/Rh group</p></div></div><div class="panel-body"><div class="blood-list">' + bloodRows + '</div><div class="note-box">These counts describe directory records only. The pilot does not confirm donor eligibility or blood availability.</div></div></section>' +
           '<section class="panel" style="margin-top:18px"><div class="panel-head"><div><h2 class="panel-title">Availability overview</h2><p class="panel-subtitle">Based on each record’s current availability flag</p></div></div><div class="panel-body"><div class="availability-summary"><div><div class="availability-line"><span>Marked available</span><strong>' + available + '</strong></div><div class="availability-track" aria-label="' + pct + '% marked available"><div class="availability-fill" style="width:' + pct + '%"></div></div></div><div class="availability-line"><span>Not marked available</span><strong>' + notAvailable + '</strong></div></div></div></section></div>' +
         '</div>';
-    }
-    function renderHospitals() {
-      const rows = state.hospitals.map(function (hospital) {
-        return '<div class="hospital-row"><span class="hospital-icon" aria-hidden="true">' + icons.hospital + '</span><div><div class="hospital-name">' + escapeHtml(hospital.name) + '</div><div class="hospital-location">' + escapeHtml(hospital.city) + '</div></div></div>';
-      }).join('') || '<div class="table-empty">No hospital locations are configured.</div>';
-      return heading('Network directory', 'Hospital locations', 'Locations currently configured for request entry in this pilot.', '') +
-        '<section class="panel"><div class="panel-head"><div><h2 class="panel-title">Configured locations</h2><p class="panel-subtitle">These locations provide the request destination coordinates.</p></div><span class="form-help">' + state.hospitals.length + ' locations</span></div><div class="hospital-list">' + rows + '</div></section>' +
-        '<div class="subtle-alert" style="margin-top:16px">This list is a local configuration sample. Confirm facility details before any operational use.</div>';
     }
     function render() {
       if (!state.user) return;
@@ -420,7 +438,10 @@
         else button.removeAttribute('aria-current');
       });
       document.getElementById('context-label').textContent = pageLabels[state.view];
-      if (state.view === 'overview') content.innerHTML = renderOverview();
+      if (state.view === 'overview') {
+        content.innerHTML = renderOverview();
+        state.refreshView = refreshOverview;
+      }
       if (state.view === 'requests' || state.view === 'notifications') {
         content.innerHTML = '<div id="request-management"><div class="loading">Loading requests…</div></div>';
         const section = document.getElementById('request-management');
@@ -435,13 +456,13 @@
         const bank = window.createBankManagement({ api, escapeHtml, heading, showToast });
         state.refreshView = bank.show(document.getElementById('bank-management'), state.view, setBankUnread);
       }
-      if (['donors', 'donor', 'institution'].includes(state.view)) {
+      if (['donors', 'donor', 'account', 'institution'].includes(state.view)) {
         content.innerHTML = '<div id="donor-management"><div class="loading">Loading workspace…</div></div>';
-        window.createDonorManagement({ api, escapeHtml, heading, showToast }).show(
+        window.createDonorManagement(ui, maps).show(
           document.getElementById('donor-management'), state.view, state.user, state.focusDonorRef
         );
         state.focusDonorRef = null;
-        if (state.view === 'institution') {
+        if (state.view === 'institution' || state.view === 'account') {
           content.insertAdjacentHTML('beforeend', '<div id="location-editor"></div>');
           maps.editor(document.getElementById('location-editor'));
         }
@@ -449,12 +470,12 @@
           content.insertAdjacentHTML('beforeend', '<div class="form-actions"><button class="button button-secondary" data-go="map">Open institution map</button></div>');
         }
       }
-      if (state.view === 'map') {
+      if (['map', 'hospitals', 'blood-banks'].includes(state.view)) {
         content.innerHTML = '<div id="institution-map"></div>';
         const section = document.getElementById('institution-map');
-        maps.directory(section).then(function (refresh) { if (section.isConnected) state.refreshView = refresh; });
+        const role = state.view === 'hospitals' ? 'hospital' : state.view === 'blood-banks' ? 'blood-bank' : null;
+        maps.directory(section, role).then(function (refresh) { if (section.isConnected) state.refreshView = refresh; });
       }
-      if (state.view === 'hospitals') content.innerHTML = renderHospitals();
       if (state.view === 'admin') {
         content.innerHTML = '<div id="admin-management"></div>';
         window.createAdminManagement(ui, maps).show(document.getElementById('admin-management'));
@@ -470,16 +491,25 @@
     }
     function canView(view) {
       if (!state.user) return false;
-      if (state.user.role === 'hospital') return ['overview', 'requests', 'donors', 'hospitals', 'institution'].includes(view);
-      if (state.user.role === 'blood-bank') return ['requests', 'donors', 'institution', 'inventory', 'bank-inbox'].includes(view);
-      if (state.user.role === 'donor') return ['donor', 'notifications', 'map'].includes(view);
+      if (state.user.role === 'hospital') return ['overview', 'requests', 'donors', 'blood-banks', 'institution'].includes(view);
+      if (state.user.role === 'blood-bank') return ['requests', 'donors', 'hospitals', 'institution', 'inventory', 'bank-inbox'].includes(view);
+      if (state.user.role === 'donor') return ['donor', 'account', 'notifications', 'map'].includes(view);
       return state.user.role === 'admin' && ['admin', 'requests'].includes(view);
     }
     function goTo(view) {
       if (!canView(view)) return;
       state.view = view;
       render();
+      if (view === 'overview') refreshOverview().catch(function (error) { showToast(error.message); });
       document.getElementById('main').focus({ preventScroll: true });
+    }
+    async function refreshOverview() {
+      const [donors, banks] = await Promise.all([api('/donors'), api('/institutions/blood-bank')]);
+      if (state.view !== 'overview') return;
+      const changed = JSON.stringify([donors, banks]) !== JSON.stringify([state.donors, state.banks]);
+      state.donors = donors;
+      state.banks = banks;
+      if (changed) render();
     }
     function bindViewEvents() {
       document.querySelectorAll('[data-go]').forEach(function (button) {
@@ -490,15 +520,62 @@
       document.getElementById('request-notification-nav').textContent = 'Request notifications' + (count ? ' (' + count + ')' : '');
     }
     function setBankUnread(count) {
-      document.getElementById('bank-notification-nav').textContent = 'Hospital invitations' + (count ? ' (' + count + ')' : '');
+      document.getElementById('bank-notification-nav').textContent = 'Hospital Invitations' + (count ? ' (' + count + ')' : '');
     }
     async function refreshWorkspace() {
       if (document.hidden || !state.user) return;
       try {
+        if (!calendarBusy) await updateCalendar(await api('/application-date'));
         if (state.refreshView) await state.refreshView();
         if (state.user.role === 'donor' && state.view !== 'notifications') setUnread((await api('/request-notifications?summary=1')).unread);
         if (state.user.role === 'blood-bank' && state.view !== 'bank-inbox') setBankUnread((await api('/bank/notifications?summary=1')).unread);
       } catch { /* Keep the current view during a background refresh failure. */ }
+    }
+    let calendarBusy = false;
+    const calendar = document.getElementById('application-calendar');
+    async function updateCalendar(next) {
+      const previous = state.calendar;
+      if (previous && previous.date === next.date && previous.today === next.today &&
+          previous.custom === next.custom && previous.can_edit === next.can_edit) return;
+      state.calendar = next;
+      calendar.innerHTML = '<div class="application-calendar">' +
+        (next.can_edit ? '<label>Application date <input class="form-input" type="date" id="application-date" value="' +
+          escapeHtml(next.date) + '"></label><button class="button button-secondary" type="button" id="reset-application-date"' +
+          (next.custom ? '' : ' disabled') + '>Reset to Today</button>'
+          : '<span>Application date <time datetime="' + escapeHtml(next.date) + '">' + escapeHtml(next.date) + '</time></span>') +
+        '<span class="status ' + (next.custom ? 'pending' : 'available') + '" role="status">' +
+        (next.custom ? 'Custom date active' : 'Today in Kolkata') + '</span></div>';
+      if (next.can_edit) {
+        const picker = document.getElementById('application-date');
+        picker.onchange = function () { if (picker.value) setApplicationDate(picker.value); };
+        document.getElementById('reset-application-date').onclick = function () { setApplicationDate(null); };
+      }
+      if (previous && previous.date !== next.date) {
+        if (state.user.role === 'hospital') state.donors = await api('/donors');
+        render();
+      }
+    }
+    async function setApplicationDate(date) {
+      if (calendarBusy) return;
+      calendarBusy = true;
+      const picker = document.getElementById('application-date');
+      const reset = document.getElementById('reset-application-date');
+      picker.disabled = true;
+      reset.disabled = true;
+      try {
+        const next = await api('/application-date', {
+          method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ date })
+        });
+        await updateCalendar(next);
+      } catch (error) {
+        picker.value = state.calendar.date;
+        showToast(error.message);
+      } finally {
+        calendarBusy = false;
+        picker.disabled = false;
+        reset.disabled = !state.calendar.custom;
+        refreshWorkspace();
+      }
     }
     document.querySelectorAll('.nav-button').forEach(function (button) {
       button.addEventListener('click', function () { goTo(button.dataset.view); });

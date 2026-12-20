@@ -147,10 +147,13 @@ static int is_page(const char *page, Role role) {
 static int permitted(Role role, const char *action, const char *owner, const char *target) {
     if (role == UNKNOWN) return 0;
     if (!strcmp(action, "session")) return 1;
+    if (!strcmp(action, "application-date-write")) return 1;
     if (!strcmp(action, "dashboard")) return !strcmp(roles[role], target);
     if (!strcmp(action, "admin")) return role == ADMIN;
     if (!strcmp(action, "location")) return role == DONOR || role == HOSPITAL || role == BLOOD_BANK;
     if (!strcmp(action, "map-directory")) return role == DONOR;
+    if (!strcmp(action, "institution-directory"))
+        return (role == HOSPITAL && !strcmp(target, "blood-bank")) || (role == BLOOD_BANK && !strcmp(target, "hospital"));
     if (!strcmp(action, "hospital")) return role == HOSPITAL;
     if (!strcmp(action, "hospital-record")) return role == HOSPITAL && *owner && !strcmp(owner, target);
     if (!strcmp(action, "directory")) return role == HOSPITAL || role == DONOR;
@@ -310,7 +313,9 @@ int main(int argc, char **argv) {
     }
     if (!strcmp(command, "access")) {
         int active = strcmp(fields[1], "1") || !strcmp(fields[2], "1");
-        puts(active && permitted(parse_role(fields[0]), fields[3], fields[4], fields[5]) ? "allowed" : "denied");
+        int demo_write = !strcmp(fields[3], "application-date-write");
+        puts(active && (!demo_write || !strcmp(fields[2], "1")) &&
+             permitted(parse_role(fields[0]), fields[3], fields[4], fields[5]) ? "allowed" : "denied");
         return 0;
     }
 

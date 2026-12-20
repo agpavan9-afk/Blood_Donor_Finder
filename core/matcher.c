@@ -16,6 +16,10 @@ typedef struct {
 
 static int valid_group(BDFBloodGroup g) { return g >= BDF_O_NEG && g <= BDF_AB_POS; }
 
+int bdf_request_group_compatible(BDFBloodGroup donor, BDFBloodGroup requested) {
+    return requested == BDF_ALL_GROUPS ? valid_group(donor) : bdf_red_cell_search_compatible(donor, requested);
+}
+
 const char *bdf_blood_group_name(BDFBloodGroup group) {
     static const char *names[] = {"O-", "O+", "A-", "A+", "B-", "B+", "AB-", "AB+"};
     return valid_group(group) ? names[(int)group] : "INVALID";
@@ -145,7 +149,7 @@ static void search_tree(Search *s, size_t node_index) {
     int consent_fresh = consent_age >= 0.0 && consent_age <= (double)r->max_consent_age_seconds;
     int eta_fresh = eta_age >= 0.0 && eta_age <= (double)r->max_eta_age_seconds;
     if (d->profile_active == 1 && d->consent_current == 1 && consent_fresh && d->available == 1 && d->blood_group_verified == 1 &&
-        state_fresh && eta_fresh && bdf_red_cell_search_compatible(d->blood_group, r->requested_group) &&
+        state_fresh && eta_fresh && bdf_request_group_compatible(d->blood_group, r->requested_group) &&
         km <= r->radius_km && d->eta_minutes <= r->max_eta_minutes) {
         double proximity = 1.0 - km / r->radius_km;
         double eta_score = 1.0 - d->eta_minutes / r->max_eta_minutes;
@@ -170,7 +174,7 @@ int bdf_match(const BDFDonorCandidate *candidates, size_t candidate_count,
               size_t output_capacity, size_t *count) {
     if (!request || !count || (!candidates && candidate_count) || (!output && output_capacity)) return -1;
     *count = 0;
-    if (!valid_group(request->requested_group) || !isfinite(request->latitude) ||
+    if ((!valid_group(request->requested_group) && request->requested_group != BDF_ALL_GROUPS) || !isfinite(request->latitude) ||
         !isfinite(request->longitude) || fabs(request->latitude) > 90.0 || fabs(request->longitude) > 180.0 ||
         !isfinite(request->radius_km) || request->radius_km < 0.01 || request->radius_km > 20050.0 ||
         !isfinite(request->max_eta_minutes) || request->max_eta_minutes < 0.001 || request->max_eta_minutes > 10080.0 ||

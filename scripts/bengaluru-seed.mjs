@@ -3,6 +3,7 @@ import { isVerifier, runAuth } from "../service/auth-engine.mjs";
 import { createDonor, ensure, lockDonor, recordDonation } from "../service/donors.mjs";
 import { createInstitution, validateCoordinates } from "../service/admin.mjs";
 import { applyMovement, movementPlan } from "../service/banks.mjs";
+import { applicationDate } from "../service/application-date.mjs";
 
 // Coordinates are published site pins where available, otherwise explicitly approximate.
 // README records the institutional sources. Donor locations are synthetic neighborhood points.
@@ -57,10 +58,11 @@ export async function seedBengaluru(pool) {
         inserted++;
       }
     }
-    const { rows: [{ today, old_date, recent_date }] } = await client.query(`
-      SELECT to_char(day, 'YYYY-MM-DD') AS today, to_char(day - 180, 'YYYY-MM-DD') AS old_date,
-        to_char(day - 20, 'YYYY-MM-DD') AS recent_date FROM (SELECT (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata')::date AS day) d
-    `);
+    const { date: today } = await applicationDate(client, true);
+    const { rows: [{ old_date, recent_date }] } = await client.query(`
+      SELECT to_char($1::date - 180, 'YYYY-MM-DD') AS old_date,
+             to_char($1::date - 20, 'YYYY-MM-DD') AS recent_date
+    `, [today]);
     for (const [username, role, institution_name, address, latitude, longitude, precision, website, mobile, email, stock] of institutions) {
       if (present.has(username)) continue;
       await validateCoordinates(latitude, longitude);

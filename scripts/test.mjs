@@ -203,7 +203,7 @@ function offsetDate(date, days) {
 
 async function testEligibilityEngine() {
   const summarize = async (today, gender, previous, reason = "", born = "1990-01-01") => {
-    const output = await runAuth("donor-summary", ["", today, gender, born, previous, reason, "D001", "Donor", "Bengaluru"], { raw: true });
+    const output = await runAuth("donor-summary", ["", today, gender, born, previous, reason, "D001", "Donor", "Bengaluru", 1], { raw: true });
     return output.split("\t");
   };
   for (const [gender, interval] of [["male", 90], ["female", 120]]) {
@@ -522,7 +522,8 @@ async function testRequestManagement(hospital, bank, database, connectionString)
     const donorDetail = (await donor2.request("/api/donor-management/" + donor2.ref)).body;
     assert.equal(donorDetail.history[0].id, accepted.body.donationId);
     assert.equal(donorDetail.waiting_days, 90);
-    assert.equal(donorDetail.available, 1);
+    assert.equal(donorDetail.available, 0);
+    assert.equal(donorDetail.availability_preference, 1);
     assert.equal(donorDetail.verified, true);
     assert.equal((await send(hospital, "/api/donor-management/" + donor2.ref + "/donations/" + accepted.body.donationId,
       "PATCH", { date: offsetDate(donorDetail.last_donation, -1), reason: "Conflicting date" })).response.status, 409);
@@ -547,7 +548,7 @@ async function testRequestManagement(hospital, bank, database, connectionString)
     const [crossOwner, crossId] = cross[0].response.status === 200 ? [hospital, cross1] : [bank, cross2];
     const reduced = await send(crossOwner, root + "/" + crossId, "PATCH", { units_needed: 1 });
     assert.deepEqual([reduced.body.status, reduced.body.fulfilled_units], ["fulfilled", 1]);
-    assert.equal(await runAuth("request-form", ["O-", 1, "routine", "general", "", "", "O-", 3, 2, "0"]), "contributions-exist");
+    assert.equal(await runAuth("request-form", ["O-", 1, "", "general", "", "", "", "O-", 2, "pending", "normal", "routine", 0]), "contributions-exist");
 
     restarted = await startTestService(connectionString);
     const persisted = await restarted.request(root + "/" + general, { headers: { cookie: hospital.session() } });
@@ -1022,7 +1023,7 @@ async function testPhase5(testDatabaseUrl) {
     }
     await service.login("stjohns", "organization", password("stjohns"));
     assert.equal((await service.request("/api/admin/accounts")).response.status, 403);
-    const hospital = (await send(service, "/api/requests", "POST", { blood_group: "A+", units_needed: 3 })).body.requestId;
+    const hospital = (await send(service, "/api/requests", "POST", { blood_group: "A+", units_needed: 3, purpose: "emergency" })).body.requestId;
     const recommendations = (await service.request("/api/requests/" + hospital + "/bank-recommendations")).body;
     const bankId = recommendations.find((row) => row.name.includes("Rotary")).id;
     assert.equal((await send(service, "/api/requests/" + hospital + "/bank-invitations", "POST", { bank_id: bankId, quantity: 2 })).response.status, 201);
@@ -1081,10 +1082,352 @@ async function testPhase5(testDatabaseUrl) {
     assert.equal((await service.request("/api/donor-management/" + login.donorRef)).body.name, "Aditya Phase Five");
     assert.equal((await service.request("/api/location")).body.latitude, 12.91);
     assert.equal((await service.request("/api/auth/demo-accounts?portal=donor")).body.find((entry) => entry.username === "aditya").password, null);
+    await testStep6A(database, connection);
+    await testStep6B(database, connection);
   } finally {
     await Promise.all([service?.stop(), anonymous?.stop(), database.end()]);
     try { await adminDatabase.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`); }
     finally { await adminDatabase.end(); }
+  }
+}
+
+async function testStep6A(database, connection) {
+  let primary = await startTestService(connection);
+  const second = await startTestService(connection);
+  const nonDemo = await startTestService(connection, false);
+  const calendar = "/api/application-date", requests = "/api/requests", inventory = "/api/bank/inventory";
+  const change = (account, url, method, body = {}) => account.request(url, { ...jsonPost(body), method });
+  const setDate = async (account, date) => {
+    const result = await change(account, calendar, "PUT", { date });
+    assert.equal(result.response.status, 200, JSON.stringify(result.body));
+    return result.body;
+  };
+  const authenticate = async (name, portal, server = primary, password = name === "admin" ? "admin" : `Bengaluru-${name}-26!`) => {
+    const auth = await server.request("/api/auth/login", { ...jsonPost({ username: name, portal, password }),
+      headers: { "content-type": "application/json", cookie: "" } });
+    assert.equal(auth.response.status, 200);
+    const cookie = auth.response.headers.get("set-cookie").split(";")[0];
+    const on = (getServer) => ({
+      request: (url, init = {}) => getServer().request(url, { ...init, headers: { ...init.headers, cookie } })
+    });
+    return { ...on(() => server), on, ref: auth.body.donorRef, expires: auth.body.expires };
+  };
+  const requestBody = (purpose, blood_group = "A+", units_needed = 2) => ({ purpose, blood_group, units_needed });
+  const create = async (role, body) => {
+    const result = await change(role, requests, "POST", body);
+    assert.equal(result.response.status, 201, JSON.stringify(result.body));
+    return result.body.requestId;
+  };
+  const record = (donor) => donor.request("/api/donor-management/" + donor.ref).then((r) => r.body);
+  const view = (role, id) => role.request(requests + "/" + id).then((r) => r.body);
+  const reply = (donor, id) => change(donor, "/api/request-notifications/" + id + "/respond", "POST", { decision: "accepted" });
+  const invite = (role, id, ref) => change(role, requests + "/" + id + "/invitations", "POST", { donor_ref: ref });
+  const inviteBank = (role, id, bank_id) => change(role, requests + "/" + id + "/bank-invitations", "POST", { bank_id, quantity: 1 });
+  const units = async (bank, group) => (await bank.request(inventory)).body.stock.find((row) => row.blood_group === group).available_units;
+  try {
+    const admin = await authenticate("admin", "organization");
+    const staff = await authenticate("stjohns", "organization");
+    const bank = await authenticate("rotaryttk", "organization", second);
+    const male = await authenticate("vikram", "donor", second);
+    const female = await authenticate("ananya", "donor", second);
+    const another = await authenticate("divya", "donor", second);
+    const genuine = await authenticate("genuine.hospital", "organization", nonDemo, "Actual test passphrase");
+    assert.equal((await primary.request(calendar)).response.status, 401);
+    const actual = (await admin.request(calendar)).body;
+    assert.deepEqual(actual, { date: actual.today, today: actual.today, custom: false, can_edit: true });
+    const day = offsetDate(actual.today, 3650);
+    assert.equal((await change(genuine, calendar, "PUT", { date: day })).response.status, 403);
+    assert.equal((await change(admin, calendar, "PUT", { date: "2036-02-30" })).response.status, 400);
+    for (const role of [male, staff, bank, admin]) assert.equal((await setDate(role, day)).date, day);
+    for (const role of [female, staff, bank, admin]) assert.equal((await role.request(calendar)).body.date, day);
+    assert.equal((await genuine.request(calendar)).body.can_edit, false);
+    assert.equal((await male.request("/api/auth/me")).body.expires, male.expires);
+
+    assert.equal((await change(staff, requests, "POST", requestBody("normal", "ALL"))).response.status, 400);
+    assert.equal((await change(staff, requests, "POST", requestBody("normal", "A+", null))).response.status, 400);
+    assert.equal((await change(staff, requests, "POST", { ...requestBody("camp", "ALL", null), audience: "targeted" })).response.status, 400);
+    const emergency = await create(staff, requestBody("emergency"));
+    const normal = await create(staff, requestBody("normal"));
+    const bankEmergency = await create(bank, requestBody("emergency"));
+    const unlimited = await create(bank, requestBody("camp", "ALL", null));
+    const finite = await create(staff, requestBody("camp", "A+", 1));
+    const { rows: [{ id: bankId }] } = await database.query("SELECT id FROM account WHERE username = 'rotaryttk'");
+    assert.equal((await inviteBank(staff, emergency, bankId)).response.status, 201);
+    assert.equal((await inviteBank(staff, normal, bankId)).response.status, 403);
+    assert.equal((await inviteBank(staff, finite, bankId)).response.status, 403);
+    assert.equal((await inviteBank(bank, bankEmergency, bankId)).response.status, 403);
+    assert.equal((await invite(staff, emergency, male.ref)).response.status, 201);
+    assert.equal((await invite(staff, normal, male.ref)).response.status, 201);
+    assert.equal((await invite(bank, unlimited, male.ref)).response.status, 403);
+    assert.equal((await view(staff, normal)).audience, "general");
+    assert.equal((await view(bank, unlimited)).opened_on, day);
+    assert.equal((await view(bank, unlimited)).remaining_units, null);
+    assert.ok((await bank.request(requests + "/" + unlimited + "/recommendations")).body.matches.some((row) => row.donorRef === female.ref));
+    assert.ok((await female.request("/api/map/institutions")).body.institutions
+      .some((site) => site.compatible_requests.some((row) => row.id === unlimited && row.remaining_units === null)));
+
+    const beforeFemale = await units(bank, "A+"), beforeMale = await units(bank, "A-");
+    const first = await reply(female, unlimited);
+    assert.equal(first.body.status, "pending", JSON.stringify(first.body));
+    assert.equal((await reply(female, unlimited)).body.donationId, first.body.donationId);
+    const contribution = await reply(male, unlimited);
+    assert.equal(contribution.body.status, "pending", JSON.stringify(contribution.body));
+    assert.equal(await units(bank, "A+"), beforeFemale + 1);
+    assert.equal(await units(bank, "A-"), beforeMale + 1);
+    assert.equal((await view(bank, unlimited)).fulfilled_units, 2);
+    assert.equal((await record(male)).last_donation, day);
+    assert.equal((await record(male)).available, 0);
+    assert.equal((await change(male, "/api/donors/" + male.ref + "/availability", "PUT", { available: 1 })).body.available, 0);
+    assert.equal((await reply(male, normal)).response.status, 400);
+    assert.equal((await reply(another, finite)).body.status, "fulfilled");
+
+    await setDate(admin, offsetDate(day, -1));
+    assert.equal((await view(bank, unlimited)).status, "scheduled");
+    assert.equal((await change(bank, requests + "/" + unlimited + "/close", "POST")).response.status, 409);
+    assert.equal((await record(male)).eligibility, "unknown");
+    assert.equal((await change(male, "/api/donor-management/" + male.ref + "/donations", "POST")).response.status, 409);
+    assert.equal(await units(bank, "A-"), beforeMale);
+    assert.equal((await change(bank, inventory + "/adjustments", "POST",
+      { blood_group: "A-", direction: "add", quantity: 1, reason: "Chronology check" })).response.status, 409);
+    for (const [account, interval] of [[male, 90], [female, 120]]) {
+      await setDate(admin, offsetDate(day, interval - 1));
+      assert.deepEqual([(await record(account)).available, (await record(account)).waiting_days], [0, 1]);
+      await setDate(admin, offsetDate(day, interval));
+      assert.deepEqual([(await record(account)).available, (await record(account)).eligibility], [1, "eligible"]);
+    }
+    const restriction = "/api/donor-management/" + male.ref + "/restriction";
+    assert.equal((await change(staff, restriction, "PUT", { reason: "Synthetic restriction" })).response.status, 200);
+    assert.equal((await record(male)).available, 0);
+    await change(male, "/api/donors/" + male.ref + "/availability", "PUT", { available: 0 });
+    await change(staff, restriction, "PUT", { reason: "" });
+    assert.equal((await record(male)).available, 0);
+    assert.equal((await record(male)).eligibility, "eligible");
+    assert.equal((await change(male, "/api/donors/" + male.ref + "/availability", "PUT", { available: 1 })).body.available, 1);
+    const closed = await change(bank, requests + "/" + unlimited + "/close", "POST");
+    assert.equal(closed.body.status, "closed");
+    assert.equal(closed.body.closed_on, offsetDate(day, 120));
+    assert.equal(closed.body.fulfilled_units, 2);
+    const { rows: [{ real_time }] } = await database.query(`
+      SELECT abs(extract(epoch FROM CURRENT_TIMESTAMP - recorded_at)) < 600 AS real_time
+        FROM donor_donation WHERE id = $1
+    `, [first.body.donationId]);
+    assert.equal(real_time, true);
+    await primary.stop();
+    primary = await startTestService(connection);
+    const recovered = admin.on(() => primary);
+    assert.equal((await recovered.request(calendar)).body.date, offsetDate(day, 120));
+    const reset = await setDate(recovered, null);
+    assert.equal(reset.date, reset.today);
+    assert.equal(reset.custom, false);
+    assert.equal((await bank.request(calendar)).body.date, reset.today);
+    assert.equal((await view(bank, unlimited)).status, "closed");
+    assert.equal((await view(bank, unlimited)).fulfilled_units, 2);
+  } finally {
+    await Promise.all([primary.stop(), second.stop(), nonDemo.stop()]);
+  }
+}
+
+async function testStep6B(database, connection) {
+  const first = await startTestService(connection);
+  const second = await startTestService(connection);
+  const accounts = "/api/admin/accounts", requests = "/api/requests", roster = "/api/donor-management";
+  const inventory = "/api/bank/inventory", notifications = "/api/bank/notifications";
+  const password = "Synthetic Step 6B passphrase";
+  const send = (role, url, method, body = {}) => role.request(url, { ...jsonPost(body), method });
+  async function login(server, username, portal, pass = `Bengaluru-${username}-26!`) {
+    const result = await server.request("/api/auth/login", { ...jsonPost({ username, password: pass, portal }),
+      headers: { "content-type": "application/json", cookie: "" } });
+    assert.equal(result.response.status, 200);
+    const cookie = result.response.headers.get("set-cookie").split(";")[0];
+    return { ref: result.body.donorRef, request: (url, init = {}) => server.request(url, {
+      ...init, headers: { ...init.headers, cookie }
+    }) };
+  }
+  const view = (role, url) => role.request(url).then((result) => result.body);
+  const respond = (donor, id) => send(donor, "/api/request-notifications/" + id + "/respond", "POST", { decision: "accepted" });
+  const balance = async (bank, group) => (await view(bank, inventory)).stock.find((item) => item.blood_group === group).available_units;
+  async function createRequest(role, purpose, blood_group, units_needed) {
+    const result = await send(role, requests, "POST", { purpose, blood_group, units_needed, latitude: 0, longitude: 0 });
+    assert.equal(result.response.status, 201, JSON.stringify(result.body));
+    return result.body.requestId;
+  }
+  const removeRequest = (role, id) => send(role, requests + "/" + id, "DELETE", { confirmation: String(id) });
+  const donationUrl = (donor, id) => roster + "/" + donor.ref + "/donations/" + id;
+  const removeDonation = (role, donor, id) => send(role, donationUrl(donor, id), "DELETE", { confirmation: String(id) });
+  try {
+    const admin = await login(first, "admin", "organization", "admin");
+    const hospital = await login(first, "stjohns", "organization");
+    const rotary = await login(second, "rotaryttk", "organization");
+    const redcross = await login(second, "redcross", "organization");
+    const calendar = await view(admin, "/api/application-date");
+    const day = offsetDate(calendar.today, 4000);
+    assert.equal((await send(admin, "/api/application-date", "PUT", { date: day })).response.status, 200);
+    const hospitals = await view(rotary, "/api/institutions/hospital");
+    assert.ok(hospitals.some((row) => row.name.includes("St. John") && row.mobile && row.latitude));
+    const banks = await view(hospital, "/api/institutions/blood-bank");
+    assert.equal(banks.filter((row) => row.is_demo).length, 3);
+    assert.ok(banks.some((row) => row.name === "Synthetic Bank" && !row.is_demo));
+    assert.ok(banks.every((row) => row.stock.length === 8));
+    assert.equal((await hospital.request("/api/bank/inventory")).response.status, 403);
+    assert.equal((await hospital.request("/api/institutions/hospital")).response.status, 403);
+    assert.equal((await rotary.request("/api/institutions/blood-bank")).response.status, 403);
+    assert.ok((await view(hospital, "/api/donors")).filter((row) => row.available === 1).length > 5);
+    const rotarySite = banks.find((row) => row.name.includes("Rotary"));
+    const types = ["hospital", "blood-bank"];
+    for (const role of types) {
+      const result = await send(admin, accounts, "POST", { username: `step6b.${role}`, role, password,
+        institution_name: "Synthetic test institution", latitude: "12.85", longitude: "77.65" });
+      assert.equal(result.response.status, 201, JSON.stringify(result.body));
+      assert.equal((await view(admin, accounts + "/" + result.body.id)).latitude, 12.85);
+    }
+    assert.equal((await send(admin, accounts, "POST", { username: "step6b.invalid", role: "hospital", password,
+      institution_name: "Invalid location", latitude: "12.8" })).response.status, 400);
+
+    async function donor(name, blood_group, pin = {}) {
+      const username = "step6b." + name;
+      const result = await send(admin, accounts, "POST", { username, role: "donor", password, name: "Synthetic " + name,
+        birth_date: "1995-01-01", gender: "female", city: "Bengaluru", blood_group, ...pin });
+      assert.equal(result.response.status, 201, JSON.stringify(result.body));
+      const role = await login(second, username, "donor", password);
+      assert.equal((await send(hospital, roster + "/" + role.ref + "/verification", "PUT", { verified: true })).response.status, 200);
+      assert.equal((await send(role, "/api/donors/" + role.ref + "/availability", "PUT", { available: 1 })).body.available, 1);
+      return role;
+    }
+    const linked = await donor("linked", "O-", { address: "Synthetic Lane", latitude: "12.91", longitude: "77.61" });
+    const mixed = await donor("mixed", "A+");
+    const detached = await donor("detached", "B+");
+    assert.equal((await view(linked, "/api/location")).latitude, 12.91);
+    assert.equal((await view(mixed, "/api/location")).latitude, null);
+    const proposal = await send(hospital, roster + "/" + linked.ref + "/proposals", "POST", {
+      address: "Synthetic New Lane", latitude: "12.92", longitude: "77.62"
+    });
+    assert.equal(proposal.response.status, 201, JSON.stringify(proposal.body));
+    assert.equal((await view(linked, "/api/location")).latitude, 12.91);
+    assert.equal((await send(linked, roster + "/" + linked.ref + "/proposals/" + proposal.body.id, "PATCH",
+      { decision: "accepted" })).response.status, 200);
+    assert.deepEqual(await view(linked, "/api/location"), {
+      address: "Synthetic New Lane", latitude: 12.92, longitude: 77.62, location_precision: "user-pin"
+    });
+
+    const hospitalRequest = await createRequest(hospital, "emergency", "A+", 4);
+    const bankRequest = await createRequest(rotary, "camp", "ALL", 1);
+    const opened = await view(rotary, requests + "/" + bankRequest);
+    assert.equal(opened.latitude, rotarySite.latitude);
+    const { rows: [stored] } = await database.query("SELECT latitude, longitude FROM hospital_request WHERE id = $1", [bankRequest]);
+    assert.deepEqual(stored, { latitude: rotarySite.latitude, longitude: rotarySite.longitude });
+    const invite = (id, bank_id, quantity) => send(hospital, requests + "/" + id + "/bank-invitations", "POST", { bank_id, quantity });
+    assert.equal((await invite(hospitalRequest, rotarySite.id, 2)).response.status, 201);
+    assert.equal((await invite(hospitalRequest, banks.find((row) => row.name.includes("Red Cross")).id, 1)).response.status, 201);
+    const mixedDonation = (await respond(mixed, hospitalRequest)).body.donationId;
+    assert.ok(mixedDonation);
+    const transfer = (role, key) => send(role, notifications + "/" + hospitalRequest + "/transfer", "POST",
+      { blood_group: "O-", quantity: 1, submission_key: key });
+    assert.equal((await transfer(rotary, "step6b-rotary-1")).response.status, 200);
+    assert.equal((await transfer(redcross, "step6b-redcross")).response.status, 200);
+    const progress = (await view(rotary, notifications)).notifications.find((row) => row.id === hospitalRequest);
+    assert.deepEqual([progress.units_needed, progress.fulfilled_units, progress.remaining_units, progress.requested_units, progress.contributed_units], [4, 3, 1, 2, 1]);
+    const finalTransfer = await transfer(rotary, "step6b-rotary-2");
+    assert.equal(finalTransfer.body.status, "fulfilled", JSON.stringify(finalTransfer.body));
+    const annotation = await send(admin, requests + "/" + hospitalRequest + "/contributions/" + finalTransfer.body.contributionId + "/annotations",
+      "POST", { reason: "Synthetic deletion audit" });
+    assert.equal(annotation.response.status, 201);
+    assert.equal((await removeRequest(hospital, hospitalRequest)).response.status, 403);
+    assert.equal((await send(admin, requests + "/" + hospitalRequest, "DELETE")).response.status, 400);
+    const beforeDeletion = await balance(rotary, "O-");
+    await database.query("ALTER TABLE bank_stock_transaction ADD CONSTRAINT step6b_test_detachment CHECK (removed_request_id IS NULL) NOT VALID");
+    try {
+      assert.equal((await removeRequest(admin, hospitalRequest)).response.status, 500);
+      assert.equal((await view(hospital, requests + "/" + hospitalRequest)).contributions.length, 4);
+      assert.equal(await balance(rotary, "O-"), beforeDeletion);
+      assert.ok((await view(rotary, notifications)).notifications.some((row) => row.id === hospitalRequest));
+      assert.equal((await database.query("SELECT count(*)::int AS n FROM audit_event WHERE event_type = 'admin_request_deleted'")).rows[0].n, 0);
+    } finally {
+      await database.query("ALTER TABLE bank_stock_transaction DROP CONSTRAINT step6b_test_detachment");
+    }
+    assert.equal((await removeRequest(admin, hospitalRequest)).response.status, 200);
+    assert.equal(await balance(rotary, "O-"), beforeDeletion);
+    assert.equal((await hospital.request(requests + "/" + hospitalRequest)).response.status, 404);
+    assert.equal((await view(rotary, notifications)).notifications.some((row) => row.id === hospitalRequest), false);
+    assert.equal((await view(mixed, "/api/request-notifications")).notifications.some((row) => row.id === hospitalRequest), false);
+    assert.equal((await view(mixed, roster + "/" + mixed.ref)).history[0].id, mixedDonation);
+    const { rows: [cleanup] } = await database.query(`
+      SELECT (SELECT count(*)::int FROM bank_invitation WHERE request_id = $1) AS invitations,
+             (SELECT count(*)::int FROM request_response WHERE request_id = $1) AS responses,
+             (SELECT count(*)::int FROM request_contribution WHERE request_id = $1) AS contributions,
+             (SELECT count(*)::int FROM contribution_annotation WHERE contribution_id = $2) AS annotations,
+             (SELECT count(*)::int FROM bank_stock_transaction WHERE removed_request_id = $1 AND request_id IS NULL) AS retained
+    `, [hospitalRequest, finalTransfer.body.contributionId]);
+    assert.deepEqual(cleanup, { invitations: 0, responses: 0, contributions: 0, annotations: 0, retained: 3 });
+
+    const linkedResult = await respond(linked, bankRequest);
+    assert.equal(linkedResult.body.status, "fulfilled");
+    const linkedId = linkedResult.body.donationId;
+    assert.equal((await view(linked, roster + "/" + linked.ref)).available, 0);
+    const adjust = (direction, quantity) => send(rotary, inventory + "/adjustments", "POST",
+      { blood_group: "O-", direction, quantity, reason: "Synthetic balance check" });
+    assert.equal((await adjust("remove", await balance(rotary, "O-"))).response.status, 201);
+    assert.equal((await removeDonation(hospital, linked, linkedId)).response.status, 403);
+    const blocked = await removeDonation(admin, linked, linkedId);
+    assert.equal(blocked.body.code, "insufficient-stock", JSON.stringify(blocked.body));
+    assert.equal((await view(rotary, requests + "/" + bankRequest)).status, "fulfilled");
+    assert.equal((await view(linked, roster + "/" + linked.ref)).donation_count, 1);
+    assert.equal((await adjust("add", 1)).response.status, 201);
+    assert.equal((await send(admin, donationUrl(linked, linkedId), "DELETE", { confirmation: "0" })).response.status, 400);
+    await database.query("ALTER TABLE audit_event ADD CONSTRAINT step6b_test_donation_audit CHECK (event_type <> 'admin_donation_deleted') NOT VALID");
+    try {
+      assert.equal((await removeDonation(admin, linked, linkedId)).response.status, 500);
+      assert.equal(await balance(rotary, "O-"), 1);
+      const unchanged = await view(rotary, requests + "/" + bankRequest);
+      assert.deepEqual([unchanged.status, unchanged.fulfilled_units, unchanged.contributions.length], ["fulfilled", 1, 1]);
+      assert.equal((await view(linked, roster + "/" + linked.ref)).donation_count, 1);
+      const movements = (await view(rotary, inventory)).history;
+      assert.ok(movements.some((row) => row.donation_id === linkedId));
+      assert.ok(!movements.some((row) => row.kind === "donor-credit-reversal"));
+    } finally {
+      await database.query("ALTER TABLE audit_event DROP CONSTRAINT step6b_test_donation_audit");
+    }
+    assert.equal((await removeDonation(admin, linked, linkedId)).response.status, 200);
+    assert.equal((await removeDonation(admin, linked, linkedId)).response.status, 404);
+    const reopened = await view(rotary, requests + "/" + bankRequest);
+    assert.deepEqual([reopened.status, reopened.fulfilled_units, reopened.contributions.length], ["pending", 0, 0]);
+    const restored = await view(linked, roster + "/" + linked.ref);
+    assert.deepEqual([restored.donation_count, restored.last_donation, restored.next_eligible_date, restored.eligibility, restored.available],
+      [0, null, day, "eligible", 1]);
+    assert.equal(await balance(rotary, "O-"), 0);
+    const ledger = (await view(rotary, inventory)).history;
+    const credit = ledger.find((row) => row.removed_donation_id === linkedId);
+    assert.ok(credit && ledger.some((row) => row.reverses_transaction_id === credit.id && row.quantity_change === -1));
+    const standalone = await send(linked, roster + "/" + linked.ref + "/donations", "POST");
+    assert.equal(standalone.response.status, 201);
+    const linkedAccount = (await view(admin, accounts + "?q=step6b.linked"))[0];
+    assert.equal((await send(admin, accounts + "/" + linkedAccount.id + "/state", "PUT", { action: "deactivate" })).response.status, 200);
+    assert.equal((await hospital.request(roster + "/" + linked.ref)).response.status, 404);
+    assert.equal((await view(admin, roster + "/" + linked.ref)).donation_count, 1);
+    assert.equal((await removeDonation(admin, linked, standalone.body.id)).response.status, 200);
+    assert.equal((await view(admin, roster + "/" + linked.ref)).donation_count, 0);
+    assert.equal((await send(admin, accounts + "/" + linkedAccount.id + "/state", "PUT", { action: "restore" })).response.status, 200);
+
+    const detachedRequest = await createRequest(rotary, "normal", "B+", 1);
+    const detachedId = (await respond(detached, detachedRequest)).body.donationId;
+    const before = await balance(rotary, "B+");
+    assert.equal((await removeRequest(admin, detachedRequest)).response.status, 200);
+    assert.equal((await view(detached, roster + "/" + detached.ref)).donation_count, 1);
+    assert.equal(await balance(rotary, "B+"), before);
+    const correction = await send(admin, donationUrl(detached, detachedId), "PATCH", {
+      date: offsetDate(day, -1), reason: "Cannot change the date of a retained stock credit"
+    });
+    assert.equal(correction.response.status, 409);
+    assert.equal(correction.body.code, "linked-donation");
+    assert.equal((await removeDonation(admin, detached, detachedId)).response.status, 200);
+    assert.equal(await balance(rotary, "B+"), before - 1);
+    const { rows: [audit] } = await database.query(`
+      SELECT count(*) FILTER (WHERE event_type = 'admin_request_deleted')::int AS requests,
+             count(*) FILTER (WHERE event_type = 'admin_donation_deleted')::int AS donations FROM audit_event
+    `);
+    assert.deepEqual(audit, { requests: 2, donations: 3 });
+    assert.equal((await send(admin, "/api/application-date", "PUT", { date: null })).response.status, 200);
+  } finally {
+    await Promise.all([first.stop(), second.stop()]);
   }
 }
 
@@ -1098,7 +1441,7 @@ if (process.env.TEST_DATABASE_URL) {
   try {
     await testService(process.env.TEST_DATABASE_URL);
     await testPhase5(process.env.TEST_DATABASE_URL);
-    console.log("Phases 1–5 PostgreSQL integration, demo accounts, maps, authorization, inventory, combined fulfilment and restart checks passed.");
+    console.log("Phases 1–5 and Steps 6A–6B PostgreSQL integration, calendar, directory access, campaigns, and administration checks passed.");
   } catch (error) {
     if (error instanceof assert.AssertionError || !error.code) throw error;
     logDatabaseError("PostgreSQL integration checks failed. Check TEST_DATABASE_URL and test database permissions", error);

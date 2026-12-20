@@ -181,6 +181,7 @@ static void movement(char fields[][FIELD_BYTES + 1]) {
     if (!valid_text(fields[4], 1, 240)) { puts("stock-reason"); return; }
     int effective_day = bdf_date_number(fields[5]), today = bdf_date_number(fields[6]);
     if (!effective_day || !today || effective_day > today) { puts("stock-date"); return; }
+    if (effective_day < bdf_date_number(fields[7])) { puts("stock-chronology"); return; }
     if (same(fields[1], "add")) {
         if (amount > INT_MAX - balance) { puts("stock-overflow"); return; }
     } else if (same(fields[1], "remove")) {
@@ -201,7 +202,7 @@ int bank_command(const char *command) {
     int group = same(command, "bank-group");
     if (!move && !invite && !accept && !reject && !replay && !key && !location && !credit && !group) return -1;
     char fields[12][FIELD_BYTES + 1];
-    int count = accept ? 12 : move || invite || reject ? 7 : replay ? 4 : location ? 2 : 1;
+    int count = accept ? 12 : move ? 8 : invite || reject ? 7 : replay ? 4 : location ? 2 : 1;
     for (int i = 0; i < count; i++) if (!read_field(fields[i])) return 1;
     if (move) movement(fields);
     else if (invite) puts(invitation(fields));

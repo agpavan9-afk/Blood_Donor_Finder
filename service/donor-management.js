@@ -1,10 +1,11 @@
 /* global window */
-window.createDonorManagement = function ({ api, escapeHtml: esc, heading, showToast }) {
+window.createDonorManagement = function ({ api, escapeHtml: esc, heading, showToast }, maps) {
   const root = "/donor-management";
   const groups = ["O-", "O+", "A-", "A+", "B-", "B+", "AB-", "AB+"];
   const labels = {
     name: "Full name", city: "City", blood_group: "Blood group", gender: "Gender", birth_date: "Date of birth",
-    address: "Address", mobile: "Mobile number", email: "Email", username: "Username", institution_name: "Institution name"
+    address: "Address", mobile: "Mobile number", email: "Email", username: "Username", institution_name: "Institution name",
+    latitude: "Latitude", longitude: "Longitude"
   };
   const contacts = ["address", "mobile", "email"];
   const identity = ["name", "city", "blood_group", "gender", "birth_date"];
@@ -21,8 +22,9 @@ window.createDonorManagement = function ({ api, escapeHtml: esc, heading, showTo
   });
   const formData = (form) => Object.fromEntries(new FormData(form));
   const button = (label, style = "") => '<button type="submit" class="button ' + style + '">' + label + '</button>';
-  const status = (label, good = false) => '<span class="status ' + (good ? "available" : "unavailable") + '">' + label + "</span>";
-  const pill = (row) => status(statusNames[row.eligibility] || statusNames.unknown, row.eligibility === "eligible");
+  const badge = window.bdfStatus.badge;
+  const status = (label) => badge(label.toLowerCase(), label);
+  const pill = (row) => badge(row.eligibility, statusNames[row.eligibility] || statusNames.unknown);
   const meta = (label, value) => '<div class="meta-row"><span>' + label + '</span><strong>' + text(value) + '</strong></div>';
 
   function field(key, value = "", options = {}) {
@@ -36,6 +38,7 @@ window.createDonorManagement = function ({ api, escapeHtml: esc, heading, showTo
         "</select>";
     } else {
       control = '<input class="form-input" name="' + name + '" type="' + esc(options.type || "text") + '" value="' + esc(value) + '"' +
+        (options.max ? ' max="' + esc(options.max) + '"' : '') +
         (options.autocomplete ? ' autocomplete="' + esc(options.autocomplete) + '"' : "") + required + '>';
     }
     return '<label class="form-field"><span class="form-label">' + label + "</span>" + control + "</label>";
@@ -69,14 +72,18 @@ window.createDonorManagement = function ({ api, escapeHtml: esc, heading, showTo
       "Change password"), true);
   }
 
-  function history(row, staff) {
+  function history(row, staff, admin) {
     const records = row.history.map((entry) => '<tr><td>' + text(entry.date) + '</td><td>' + text(entry.recorder_name) +
       '</td><td>' + text(entry.institution) + '</td><td>' + (entry.corrected_by ? "Corrected by " + text(entry.corrected_by) : "—") +
-      '</td>' + (staff ? '<td><button class="link-button" data-correct="' + entry.id + '" type="button">Correct</button></td>' : "") + "</tr>").join("");
-    return panel("Donation history", '<div class="table-wrap"><table><thead><tr><th>Date</th><th>Recorded by</th><th>Institution</th><th>Audit</th>' +
+      '</td>' + (staff ? '<td>' + (row.deactivated_at ? '' : '<button class="link-button" data-correct="' + entry.id + '" type="button">Correct</button>') +
+        (admin ? ' <button class="link-button" data-delete-donation="' + entry.id + '" type="button">Delete donation</button>' : '') + '</td>' : "") + "</tr>").join("");
+    return panel("Donation History", '<p class="donation-total"><strong>' + esc(row.donation_count) + '</strong> total donations</p>' +
+      '<div class="table-wrap"><table><thead><tr><th>Date</th><th>Recorded by</th><th>Institution</th><th>Audit</th>' +
       (staff ? "<th>Action</th>" : "") + "</tr></thead><tbody>" +
       (records || '<tr><td colspan="5">No donations recorded.</td></tr>') + "</tbody></table></div>" +
-      '<div data-correction></div>' + form("donation", field("date", "", { label: "Donation date", type: "date", required: true }), "Record donation"));
+      (row.deactivated_at ? '' : '<div data-correction></div>' + form("donation", field("date", row.application_date, {
+        label: "Donation date", type: "date", required: true, max: row.application_date
+      }), "Record donation")));
   }
 
   function proposals(row, staff) {
@@ -85,7 +92,8 @@ window.createDonorManagement = function ({ api, escapeHtml: esc, heading, showTo
       const changes = Object.keys(labels).filter((key) => key in proposal.new_values && proposal.old_values[key] !== proposal.new_values[key]);
       const diff = changes.map((key) => "<li><strong>" + labels[key] + "</strong> " + text(proposal.old_values[key]) +
         " → " + text(proposal.new_values[key]) + "</li>").join("");
-      return '<div class="management-proposal"><strong>' + text(proposal.institution) + "</strong><ul>" + (diff || "<li>No field changes.</li>") + "</ul>" +
+      return '<div class="management-proposal"><strong>' + text(proposal.institution) + '</strong> ' +
+        badge("approval", "Awaiting Approval") + "<ul>" + (diff || "<li>No field changes.</li>") + "</ul>" +
         (staff ? "" : '<div class="form-actions"><button class="button" data-decision="accepted" data-proposal="' + proposal.id +
           '" type="button">Accept changes</button><button class="button button-secondary" data-decision="rejected" data-proposal="' +
           proposal.id + '" type="button">Reject changes</button></div>') + "</div>";
@@ -93,8 +101,8 @@ window.createDonorManagement = function ({ api, escapeHtml: esc, heading, showTo
   }
 
   function details(row, staff, admin) {
-    const statuses = '<div class="management-statuses">' + status(row.available ? "Available" : "Unavailable", row.available === 1) +
-      status(row.verified ? "Verified" : "Unverified", row.verified) + pill(row) + "</div>";
+    const statuses = '<div class="management-statuses">' + status(row.available ? "Available" : "Unavailable") +
+      status(row.verified ? "Verified" : "Unverified") + pill(row) + (row.deactivated_at ? badge("inactive", "Inactive") : "") + "</div>";
     const eligibilityNotes = row.reasons.map((reason) => "<li>" + esc(reasons[reason]) + "</li>").join("");
     const profile = panel("Donor details", statuses + '<div class="request-meta">' + meta("Reference", row.ref) + meta("Age", row.age) +
       meta("Gender", row.gender ? row.gender[0].toUpperCase() + row.gender.slice(1) : "") +
@@ -103,26 +111,29 @@ window.createDonorManagement = function ({ api, escapeHtml: esc, heading, showTo
       (row.waiting_days ? meta("Days remaining", row.waiting_days) : "") +
       (row.medical_restriction ? meta("Restriction reason", row.medical_restriction) : "") +
       "</div>" + (eligibilityNotes ? '<ul class="form-help">' + eligibilityNotes + "</ul>" : "") +
+      (row.eligibility === "eligible" ? "" : '<p class="form-help">Availability is automatically restricted until eligibility is confirmed.</p>') +
       (staff ? "" : '<div class="form-actions"><button class="button button-secondary" type="button" data-availability="' +
-        (row.available ? "0" : "1") + '">' + (row.available ? "Mark unavailable" : "Mark available") + "</button></div>"));
-    const controls = staff
+        (row.availability_preference ? "0" : "1") + '">' +
+        (row.availability_preference ? "Set preference to unavailable" : "Set preference to available") + "</button></div>"));
+    const controls = staff && !row.deactivated_at
       ? panel("Verification and medical restriction",
         '<div class="form-actions"><button class="button button-secondary" type="button" data-verification="' + (row.verified ? "0" : "1") +
         '">' + (row.verified ? "Mark unverified" : "Mark verified") + "</button></div>" +
         form("restriction", field("reason", row.medical_restriction, { label: "Medical restriction reason" }), "Save restriction") +
         '<button type="button" class="link-button" data-remove-restriction>Remove restriction</button>', true) +
-        (admin ? "" : panel("Propose profile changes", form("proposal", profileFields([...identity, ...contacts], row), "Send proposal"), true) +
+        (admin ? "" : panel("Propose profile or location changes", form("proposal",
+          profileFields([...identity, "mobile", "email"], row) + '<div data-proposed-location></div>', "Send proposal")) +
           panel("Deactivate donor", '<p>Deactivation blocks sign-in and retains donation history.</p><button class="button button-secondary" type="button" data-deactivate>Deactivate donor</button>', true))
-      : panel("Edit contact details", form("contact", profileFields(contacts, row), "Save contact details"), true) + passwordForm();
-    return profile + proposals(row, staff) + controls + history(row, staff);
+      : "";
+    return profile + proposals(row, staff) + controls + history(row, staff, admin);
   }
 
   function register(rows, filters) {
     const displayed = rows.filter((row) => (!filters.group || row.blood_group === filters.group) &&
       (filters.available === "" || String(row.available) === filters.available));
     const table = displayed.map((row) => '<tr><td><div class="person-name">' + text(row.name) + '</div><div class="person-ref">' + text(row.ref) +
-      '</div></td><td>' + text(row.blood_group) + '</td><td>' + text(row.city) + '</td><td>' + status(row.available ? "Available" : "Unavailable", row.available === 1) +
-      '</td><td>' + status(row.verified ? "Verified" : "Unverified", row.verified) + '</td><td>' + pill(row) +
+      '</div></td><td>' + text(row.blood_group) + '</td><td>' + text(row.city) + '</td><td>' + status(row.available ? "Available" : "Unavailable") +
+      '</td><td>' + status(row.verified ? "Verified" : "Unverified") + '</td><td>' + pill(row) +
       '</td><td><button class="link-button" type="button" data-donor="' + esc(row.ref) + '">Manage</button></td></tr>').join("");
     return panel("Shared donor register",
       form("search", field("q", filters.q, { label: "Search by name, reference or city", type: "search" }) +
@@ -137,7 +148,7 @@ window.createDonorManagement = function ({ api, escapeHtml: esc, heading, showTo
 
   async function show(container, page, user, initialRef = null) {
     const admin = page === "admin-donor";
-    const staff = page !== "donor";
+    const staff = !["donor", "account"].includes(page);
     let selected = staff ? initialRef || "" : user.donorRef;
     let filters = { q: "", group: "", available: "" };
     let row;
@@ -146,11 +157,17 @@ window.createDonorManagement = function ({ api, escapeHtml: esc, heading, showTo
       if (page === "institution") {
         const account = await api("/institution-profile");
         container.innerHTML = heading("Account", "Institution profile", "Manage your own account and institution details.", "") +
-          panel("Account and institution", form("institution", profileFields(["username", "institution_name", ...contacts], account), "Save institution")) + passwordForm();
+          panel("Account and institution", form("institution", profileFields(["username", "institution_name", "mobile", "email"], account), "Save institution")) + passwordForm();
+      } else if (page === "account") {
+        row = await api(detailsUrl(selected));
+        container.innerHTML = heading("Donor self-service", "Account Details", "Manage contact details, password, and personal location.", "") +
+          panel("Contact details", form("contact", profileFields(["mobile", "email"], row), "Save contact details")) + passwordForm();
       } else if (selected) {
         row = await api(detailsUrl(selected));
         container.innerHTML = heading(staff ? "Donor maintenance" : "Donor self-service", staff ? "Donor profile" : "Donor dashboard",
           "Profile, eligibility and donation history", staff && !admin ? '<button class="button button-secondary" type="button" data-back>Back to register</button>' : "") + details(row, staff, admin);
+        const pin = container.querySelector("[data-proposed-location]");
+        if (pin) maps.picker(pin, row);
       } else {
         const rows = await api(root + "?q=" + encodeURIComponent(filters.q));
         container.innerHTML = heading("Donor maintenance", "Donor registry", "Search and maintain the shared donor register.", "") + register(rows, filters);
@@ -202,7 +219,7 @@ window.createDonorManagement = function ({ api, escapeHtml: esc, heading, showTo
     container.addEventListener("click", (event) => {
       const target = event.target.closest("button");
       if (!target || target.type === "submit") return;
-      const { donor, back, correct, availability, verification, decision, proposal, removeRestriction, deactivate } = target.dataset;
+      const { donor, back, correct, availability, verification, decision, proposal, removeRestriction, deactivate, deleteDonation } = target.dataset;
       perform(async () => {
         if (correct) {
           const entry = row.history.find((record) => String(record.id) === correct);
@@ -218,6 +235,11 @@ window.createDonorManagement = function ({ api, escapeHtml: esc, heading, showTo
         else if (availability !== undefined) await send("/donors/" + encodeURIComponent(selected) + "/availability", "PUT", { available: Number(availability) });
         else if (verification !== undefined) await send(url + "/verification", "PUT", { verified: verification === "1" });
         else if (decision) await send(url + "/proposals/" + encodeURIComponent(proposal), "PATCH", { decision });
+        else if (deleteDonation) {
+          if (!window.confirm("Permanently delete this donation? Any linked request and Bank stock will be reconciled.")) return;
+          await send(url + "/donations/" + encodeURIComponent(deleteDonation), "DELETE", { confirmation: deleteDonation });
+          showToast("Donation deleted.");
+        }
         else if (removeRestriction !== undefined) await send(url + "/restriction", "PUT", { reason: "" });
         else if (deactivate !== undefined) {
           if (!window.confirm("Deactivate this donor account and retain its history?")) return;

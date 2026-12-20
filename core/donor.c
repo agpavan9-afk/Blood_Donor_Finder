@@ -1,6 +1,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <ctype.h>
+#include <time.h>
 
 #include "donor.h"
 #include "matcher.h"
@@ -35,6 +36,21 @@ static int date_number(const char *text, Date *date) {
 }
 
 int bdf_date_number(const char *text) { return date_number(text, NULL); }
+
+static int application_date(void) {
+    char custom[FIELD_BYTES + 1];
+    if (!read_field(custom)) return 1;
+    if (*custom && !bdf_date_number(custom)) { puts("invalid"); return 0; }
+    time_t now = time(NULL);
+    if (now == (time_t)-1) return 1;
+    /* India Standard Time has a fixed UTC+05:30 offset. */
+    now += 5 * 3600 + 30 * 60;
+    struct tm *local = gmtime(&now);
+    char today[11];
+    if (!local || !strftime(today, sizeof today, "%Y-%m-%d", local)) return 1;
+    printf("%s\t%s\n", *custom ? custom : today, today);
+    return 0;
+}
 
 static void print_date(int ordinal) {
     if (ordinal < 1 || ordinal > year_start(10000)) return;
@@ -75,6 +91,10 @@ const char *donor_eligibility(const char *today, const char *gender, const char 
     return e.restricted ? "restricted" : !e.known ? "incomplete" : e.wait ? "interval" : "ok";
 }
 
+int bdf_effective_availability(const char *preference, const char *eligibility) {
+    return !strcmp(preference, "1") && !strcmp(eligibility, "ok");
+}
+
 static int contains(const char *haystack, const char *needle) {
     if (!*needle) return 1;
     for (; *haystack; haystack++) {
@@ -87,7 +107,7 @@ static int contains(const char *haystack, const char *needle) {
 }
 
 static int summaries(void) {
-    char query[FIELD_BYTES + 1], fields[8][FIELD_BYTES + 1];
+    char query[FIELD_BYTES + 1], fields[9][FIELD_BYTES + 1];
     if (!read_field(query)) return 1;
     for (;;) {
         if (!read_field(fields[0])) return feof(stdin) ? 0 : 1;
@@ -104,7 +124,8 @@ static int summaries(void) {
         }
         printf("\t%s\t%d\t", e.restricted || e.wait ? "ineligible" : !e.known ? "unknown" : "eligible", e.wait);
         print_date(e.next);
-        printf("\t%s\t%s\n", !e.known ? "incomplete" : e.wait ? "interval" : "", e.restricted ? "restricted" : "");
+        printf("\t%s\t%s\t%d\n", !e.known ? "incomplete" : e.wait ? "interval" : "", e.restricted ? "restricted" : "",
+               bdf_effective_availability(fields[8], e.known && !e.restricted && !e.wait ? "ok" : ""));
     }
 }
 
@@ -180,6 +201,7 @@ static int valid_email(const char *email) {
 }
 
 int donor_command(const char *command) {
+    if (!strcmp(command, "application-date")) return application_date();
     if (!strcmp(command, "donor-summary")) return summaries();
     if (!strcmp(command, "donor-history")) return history();
     if (!strcmp(command, "donor-decision")) {

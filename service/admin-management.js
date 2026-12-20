@@ -1,14 +1,14 @@
 "use strict";
 window.createAdminManagement = function (ui, maps) {
   const { api, escapeHtml: esc, heading, showToast } = ui;
-  const donors = window.createDonorManagement(ui);
+  const donors = window.createDonorManagement(ui, maps);
   const root = "/admin/accounts";
   const roleNames = { donor: "Donor", hospital: "Hospital", "blood-bank": "Blood Bank", admin: "Admin" };
   const donorKeys = ["name", "city", "blood_group", "gender", "birth_date", "address", "mobile", "email"];
   const institutionKeys = ["institution_name", "address", "mobile", "email"];
   const statisticsLabels = { accounts: "Active accounts", donors: "Active donors", hospitals: "Hospitals", blood_banks: "Blood Banks",
     requests: "Requests", contributions: "Contributions", inventory_units: "Active inventory units" };
-  const send = (path, method, data) => api(path, { method, body: JSON.stringify(data) });
+  const send = (path, method, data) => api(path, { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) });
 
   function form(action, fields, label) {
     return '<form data-admin-action="' + action + '"><div class="form-grid">' + fields + '</div>' +
@@ -22,8 +22,9 @@ window.createAdminManagement = function (ui, maps) {
   function profile(role, row = {}, creating = false) {
     return donors.profileFields(["username"], row, creating) +
       (creating ? donors.field("password", "", { label: "Initial password", type: "password", required: true, autocomplete: "new-password" }) : "") +
-      donors.profileFields(role === "donor" ? donorKeys : institutionKeys, row, creating) +
-      (role === "donor" ? "" : donors.field("website", row.website || "", { label: "Website", type: "url" }));
+      donors.profileFields((role === "donor" ? donorKeys : institutionKeys).filter((key) => key !== "address"), row, creating) +
+      (role === "donor" ? "" : donors.field("website", row.website || "", { label: "Website", type: "url" })) +
+      (creating ? '<div data-create-location data-location-picker></div>' : "");
   }
 
   function show(host) {
@@ -37,7 +38,8 @@ window.createAdminManagement = function (ui, maps) {
         const rows = await api(root + "?q=" + encodeURIComponent(query));
         const accounts = rows.map((row) => '<tr><td>' + esc(row.username) + '</td><td>' + esc(row.name || row.institution_name || "—") +
           '</td><td>' + esc(roleNames[row.role]) + '</td><td>' +
-          (row.demo_archived_at ? 'Archived demo' : row.disabled_at ? 'Deactivated' : 'Active') + '</td><td>' +
+          (row.demo_archived_at ? window.bdfStatus.badge("archived", "Archived") : row.disabled_at ?
+            window.bdfStatus.badge("inactive", "Inactive") : window.bdfStatus.badge("active", "Active")) + '</td><td>' +
           '<button class="button button-secondary" data-admin-account="' + esc(row.id) + '">Open account</button></td></tr>').join("");
         host.innerHTML = heading("Administration", "Admin dashboard", "Accounts, records, requests and inventory.", "") +
           panel("Statistics", metrics) + panel("Accounts",
@@ -48,6 +50,7 @@ window.createAdminManagement = function (ui, maps) {
             ["donor", "hospital", "blood-bank"].map((role) => '<option value="' + role + '"' +
               (role === createRole ? " selected" : "") + '>' + roleNames[role] + '</option>').join("") +
             '</select></label>' + form("create", profile(createRole, {}, true), "Create account"));
+        maps.picker(host.querySelector("[data-create-location]"));
         return;
       }
       const endpoint = root + "/" + selected;
@@ -56,7 +59,12 @@ window.createAdminManagement = function (ui, maps) {
       host.innerHTML = heading("Administration", esc(row.username), esc(roleNames[row.role]),
         '<button class="button button-secondary" data-admin-back>Back to accounts</button>');
       if (row.role === "admin" || row.demo_archived_at) {
-        host.insertAdjacentHTML("beforeend", panel("Protected account", "")); return;
+        host.insertAdjacentHTML("beforeend", panel("Protected account", ""));
+        if (row.role === "donor") {
+          host.insertAdjacentHTML("beforeend", '<div data-admin-record></div>');
+          donors.show(host.querySelector("[data-admin-record]"), "admin-donor", { role: "admin" }, row.donor_ref);
+        }
+        return;
       }
       host.insertAdjacentHTML("beforeend",
         panel("Correct profile", form("edit", profile(row.role, row), "Save profile correction")) +
@@ -67,7 +75,7 @@ window.createAdminManagement = function (ui, maps) {
         '<div data-admin-location></div><div data-admin-record></div>');
       maps.editor(host.querySelector("[data-admin-location]"), endpoint + "/location", row);
       const record = host.querySelector("[data-admin-record]");
-      if (row.role === "donor" && !row.disabled_at) donors.show(record, "admin-donor", { role: "admin" }, row.donor_ref);
+      if (row.role === "donor") donors.show(record, "admin-donor", { role: "admin" }, row.donor_ref);
       if (row.role === "blood-bank") window.createBankManagement(ui).show(record, "inventory", () => {}, "/admin/banks/" + row.id);
     }
     async function handle(operation, feedback) {

@@ -1,7 +1,9 @@
 import { isVerifier, runAuth } from "./auth-engine.mjs";
 import { inTransaction } from "./database.mjs";
+import { applicationDate } from "./application-date.mjs";
 import {
-  createDonor, DonorError, ensure, lockDonor, profileKeys, text, updateDonorProfile, validateContacts, validateIdentity, values
+  coordinateFields, createDonor, DonorError, ensure, lockDonor, profileKeys, text, updateDonorProfile, validateContacts,
+  validateCoordinates, validateIdentity, validateLocation, values
 } from "./donors.mjs";
 
 const contact = ["address", "mobile", "email"];
@@ -16,11 +18,7 @@ export async function validateInstitution(data) {
   await validateContacts(data);
 }
 
-export async function validateCoordinates(latitude, longitude) {
-  if (await runAuth("bank-location", [latitude, longitude]) !== "ok") {
-    throw new DonorError(400, "coordinates", "Enter both valid coordinates, or clear both.");
-  }
-}
+export { validateCoordinates };
 
 export async function createInstitution(client, role, data, password, demoKey = null) {
   if (typeof password !== "string") throw new DonorError(400, "password");
@@ -107,13 +105,16 @@ export function installAdmin(app, { database, asyncRoute, requirePermission }) {
   }));
 
   app.post(accounts, admin, wrap(async (request, response) => {
-    const { role, username, password, ...profile } = request.body ?? {};
+    const { role, username, password, latitude = "", longitude = "", ...profile } = request.body ?? {};
     const decision = await runAuth("admin-target", [role, "", "0"]);
     if (decision !== "ok") throw new DonorError(400, "role", "Choose Donor, Hospital, or Blood Bank.");
+    const pin = coordinateFields(latitude, longitude);
+    await validateCoordinates(pin.latitude, pin.longitude);
     const { id } = await inTransaction(database, async (client) => {
       const account = role === "donor"
         ? await createDonor(client, text(username), password, values(profile, profileKeys))
         : await createInstitution(client, role, values({ ...profile, username }, institutionKeys), password);
+      if (pin.latitude) await saveLocation(client, account, profile.address ?? "", pin.latitude, pin.longitude);
       await audit(client, request.user, "admin_account_created", { accountId: account.id, role });
       return account;
     });
@@ -133,6 +134,7 @@ export function installAdmin(app, { database, asyncRoute, requirePermission }) {
 
   app.patch(item, admin, wrap(async (request, response) => {
     await inTransaction(database, async (client) => {
+      await applicationDate(client, true);
       const { account, donor } = await mutable(client, request);
       const { username, ...details } = request.body ?? {};
       const handle = username === undefined ? account.username : text(username);
@@ -198,23 +200,28 @@ export function installAdmin(app, { database, asyncRoute, requirePermission }) {
     response.json(row);
   }));
 
+  async function saveLocation(client, account, address, latitude, longitude) {
+    const precision = latitude ? "user-pin" : null;
+    const parameters = [address, latitude || null, longitude || null, precision];
+    if (account.donor_ref) {
+      await client.query("UPDATE donor SET address = $1, latitude = $2, longitude = $3, location_precision = $4 WHERE ref = $5",
+        [...parameters, account.donor_ref]);
+    } else {
+      await client.query(`UPDATE account SET institution_address = $1, institution_latitude = $2, institution_longitude = $3,
+        location_precision = $4 WHERE id = $5`, [...parameters, account.id]);
+    }
+  }
+
   const updateLocation = wrap(async (request, response) => {
     const data = values(request.body, ["address", "latitude", "longitude"]);
     const { address, latitude, longitude } = data;
-    await validateCoordinates(latitude, longitude);
+    await validateLocation(address, latitude, longitude);
     await validateContacts({ address, mobile: "", email: "" });
-    if (latitude) ensure(await runAuth("admin-note", [address]));
     await inTransaction(database, async (client) => {
-      const { account, donor } = request.params.id ? await mutable(client, request) : { account: request.user, donor: request.user.donor_ref ? await lockDonor(client, request.user.donor_ref) : null };
-      const precision = latitude ? "user-pin" : null;
-      if (donor) {
-        await client.query("UPDATE donor SET address = $1, latitude = $2, longitude = $3, location_precision = $4 WHERE ref = $5",
-          [address, latitude || null, longitude || null, precision, donor.ref]);
-      } else {
-        await client.query(`UPDATE account SET institution_address = $1, institution_latitude = $2, institution_longitude = $3,
-          location_precision = $4 WHERE id = $5`, [address, latitude || null, longitude || null, precision, account.id]);
-      }
-      await audit(client, request.user, "location_updated", { accountId: account.id, hasPin: Boolean(precision) });
+      const { account } = request.params.id ? await mutable(client, request) : { account: request.user };
+      if (!request.params.id && account.donor_ref) await lockDonor(client, account.donor_ref);
+      await saveLocation(client, account, address, latitude, longitude);
+      await audit(client, request.user, "location_updated", { accountId: account.id, hasPin: Boolean(latitude) });
     });
     response.json({ ok: true });
   });

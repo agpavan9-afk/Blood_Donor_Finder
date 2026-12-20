@@ -1,11 +1,12 @@
 import { isVerifier, runAuth } from "./auth-engine.mjs";
 import { inTransaction } from "./database.mjs";
+import { applicationDate } from "./application-date.mjs";
 
-export const todaySql = "to_char(CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD')";
 const contacts = ["address", "mobile", "email"];
 export const profileKeys = ["name", "city", "blood_group", "gender", "birth_date", ...contacts];
 const projection = `d.ref, d.name, d.city, d.blood_group, d.gender, to_char(d.birth_date, 'YYYY-MM-DD') AS birth_date,
-  d.address, d.mobile, d.email, d.available, d.verified, d.medical_restriction, d.profile_revision`;
+  d.address, d.mobile, d.email, d.latitude, d.longitude, d.location_precision,
+  d.available, d.verified, d.medical_restriction, d.deactivated_at, d.profile_revision`;
 const messages = {
   incomplete: "A valid birth date and supported gender are needed to evaluate the donation interval.",
   interval: "This date violates the minimum donation interval.",
@@ -63,8 +64,26 @@ export async function validateContacts(data) {
   ensure(await runAuth("donor-contact", contacts.map((key) => data[key])));
 }
 
+export async function validateCoordinates(latitude, longitude) {
+  if (await runAuth("bank-location", [latitude, longitude]) !== "ok") {
+    throw new DonorError(400, "coordinates", "Enter both valid coordinates, or clear both.");
+  }
+}
+
+export function coordinateFields(latitude, longitude) {
+  const coordinate = (value) => value == null ? "" : typeof value === "number" && Number.isFinite(value) ? String(value) : text(value);
+  return { latitude: coordinate(latitude), longitude: coordinate(longitude) };
+}
+
+export async function validateLocation(address, latitude, longitude) {
+  await validateCoordinates(latitude, longitude);
+  if (latitude && await runAuth("admin-note", [address]) !== "ok") {
+    throw new DonorError(400, "address", "Enter an address for the map pin.");
+  }
+}
+
 export async function validateIdentity(data, client, optional = true) {
-  const { rows: [{ today }] } = await client.query(`SELECT ${todaySql} AS today`);
+  const { date: today } = await applicationDate(client, true);
   ensure(await runAuth("donor-identity", [
     data.name, data.city, data.blood_group, data.gender, data.birth_date, today, optional ? "optional" : "required"
   ]));
@@ -72,10 +91,10 @@ export async function validateIdentity(data, client, optional = true) {
 
 export async function validateHistory(client, donor, date, mode, excluded = null, previous = null, effectiveDay = null) {
   const { rows } = await client.query(`
-    SELECT to_char(donation_date, 'YYYY-MM-DD') AS date, ${todaySql} AS today
+    SELECT to_char(donation_date, 'YYYY-MM-DD') AS date
     FROM donor_donation WHERE donor_ref = $1 AND ($2::integer IS NULL OR id <> $2) ORDER BY donation_date
   `, [donor.ref, excluded]);
-  const today = effectiveDay ?? rows[0]?.today ?? (await client.query(`SELECT ${todaySql} AS today`)).rows[0].today;
+  const today = effectiveDay ?? (await applicationDate(client, true)).date;
   const fields = [today, donor.gender, donor.birth_date, date, mode];
   if (previous) fields.push(previous.gender, previous.birth_date);
   ensure(await runAuth("donor-history", [...fields, ...rows.map((row) => row.date)]));
@@ -109,13 +128,18 @@ export async function createDonor(client, username, password, data, demoKey = nu
 
 export async function updateDonorProfile(client, row, data) {
   await validateHistory(client, { ...data, ref: row.ref }, "", "profile", null, row);
+  const hasPin = Object.hasOwn(data, "latitude");
+  if (hasPin) await validateLocation(data.address, data.latitude, data.longitude);
   await client.query(`
     UPDATE donor SET name = $1, city = $2, blood_group = $3, gender = NULLIF($4, ''),
       birth_date = NULLIF($5, '')::date, address = $6, mobile = $7, email = $8,
-      latitude = CASE WHEN (address, city) = ($6, $2) THEN latitude END,
-      longitude = CASE WHEN (address, city) = ($6, $2) THEN longitude END,
-      location_precision = CASE WHEN (address, city) = ($6, $2) THEN location_precision END WHERE ref = $9
-  `, [...profileKeys.map((key) => data[key]), row.ref]);
+      latitude = CASE WHEN $10 THEN $11::double precision WHEN (address, city) = ($6, $2) THEN latitude END,
+      longitude = CASE WHEN $10 THEN $12::double precision WHEN (address, city) = ($6, $2) THEN longitude END,
+      location_precision = CASE
+        WHEN $10 AND (address, latitude, longitude) IS DISTINCT FROM ($6, $11::double precision, $12::double precision)
+          THEN CASE WHEN $11::double precision IS NOT NULL THEN 'user-pin' END
+        WHEN $10 OR (address, city) = ($6, $2) THEN location_precision END WHERE ref = $9
+  `, [...profileKeys.map((key) => data[key]), row.ref, hasPin, data.latitude || null, data.longitude || null]);
 }
 
 export async function recordDonation(client, donor, date, actor, institution, effectiveDay = null) {
@@ -127,27 +151,30 @@ export async function recordDonation(client, donor, date, actor, institution, ef
   return id;
 }
 
-async function summaries(client, query = "", ref = null) {
+export async function summaries(client, query = "", ref = null, day = null, includeInactive = false) {
+  const today = day ?? (await applicationDate(client)).date;
   const { rows } = await client.query(`
-    SELECT ${projection}, ${todaySql} AS today,
+    SELECT ${projection},
            (SELECT CASE
               WHEN MAX(donation_date) IS NULL THEN NULL
               WHEN MIN(donation_date) < DATE '0001-01-01' OR MAX(donation_date) > DATE '9999-12-31' THEN 'invalid'
               ELSE to_char(MAX(donation_date), 'YYYY-MM-DD') END
             FROM donor_donation WHERE donor_ref = d.ref) AS last_donation
-    FROM donor d WHERE d.deactivated_at IS NULL AND ($1::text IS NULL OR d.ref = $1) ORDER BY d.ref
-  `, [ref]);
+    FROM donor d WHERE ($2 OR d.deactivated_at IS NULL) AND ($1::text IS NULL OR d.ref = $1) ORDER BY d.ref
+  `, [ref, includeInactive]);
   if (!rows.length) return [];
   const computed = await runAuth("donor-summary", [query, ...rows.flatMap((row) => [
-    row.today, row.gender, row.birth_date, row.last_donation, row.medical_restriction, row.ref, row.name, row.city
+    today, row.gender, row.birth_date, row.last_donation, row.medical_restriction, row.ref, row.name, row.city,
+    row.deactivated_at ? 0 : row.available
   ])], { raw: true });
   if (computed === "invalid") throw new DonorError(400, "invalid");
   const results = computed.split(/\r?\n/);
   if (results.length !== rows.length) throw new Error("C donor summary returned an incomplete result");
-  return rows.flatMap(({ today, profile_revision, ...row }, index) => {
-    const [match, age, eligibility, wait, next, reason, restriction] = results[index].split("\t");
+  return rows.flatMap(({ profile_revision, ...row }, index) => {
+    const [match, age, eligibility, wait, next, reason, restriction, available] = results[index].split("\t");
     return match === "1" ? [{
-      ...row, age: age ? Number(age) : null, eligibility, waiting_days: Number(wait), next_eligible_date: next || null,
+      ...row, availability_preference: row.available, available: Number(available), application_date: today,
+      age: age ? Number(age) : null, eligibility, waiting_days: Number(wait), next_eligible_date: next || null,
       reasons: [reason, restriction].filter(Boolean)
     }] : [];
   });
@@ -159,7 +186,7 @@ async function audit(client, event, request, details) {
   ]);
 }
 
-export function installDonors(app, { database, requirePermission, asyncRoute, hospitals }) {
+export function installDonors(app, { database, allowed, requirePermission, asyncRoute, hospitals }) {
   const route = (handler) => asyncRoute(async (request, response) => {
     try { await handler(request, response); }
     catch (error) {
@@ -195,9 +222,10 @@ export function installDonors(app, { database, requirePermission, asyncRoute, ho
   }));
 
   app.get(donor, view, route(async (request, response) => {
+    const includeInactive = await allowed(request.user, "admin");
     const result = await inTransaction(database, async (client) => {
       await client.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
-      const [record] = await summaries(client, "", request.params.ref);
+      const [record] = await summaries(client, "", request.params.ref, null, includeInactive);
       if (!record) throw new DonorError(404, "not-found", "Donor not found.");
       const { rows: history } = await client.query(`
         SELECT id, to_char(donation_date, 'YYYY-MM-DD') AS date, recorder_name, recorder_role, institution,
@@ -208,7 +236,7 @@ export function installDonors(app, { database, requirePermission, asyncRoute, ho
         SELECT id, old_values, new_values, proposer_name, institution, proposed_at
           FROM donor_profile_proposal WHERE donor_ref = $1 AND status = 'pending' ORDER BY id DESC
       `, [record.ref]);
-      return { ...record, history, proposals };
+      return { ...record, history, donation_count: history.length, proposals };
     });
     response.json(result);
   }));
@@ -228,7 +256,7 @@ export function installDonors(app, { database, requirePermission, asyncRoute, ho
   app.delete(donor, maintain, route(async (request, response) => {
     await inTransaction(database, async (client) => {
       const { ref } = await lockDonor(client, request.params.ref);
-      await client.query("UPDATE donor SET deactivated_at = CURRENT_TIMESTAMP, profile_active = 0, available = 0 WHERE ref = $1", [ref]);
+      await client.query("UPDATE donor SET deactivated_at = CURRENT_TIMESTAMP, profile_active = 0 WHERE ref = $1", [ref]);
       const { rows: [account] } = await client.query("UPDATE account SET disabled_at = CURRENT_TIMESTAMP WHERE donor_ref = $1 RETURNING id", [ref]);
       if (account) await client.query("DELETE FROM account_session WHERE account_id = $1", [account.id]);
       await audit(client, "donor_deactivated", request, { ref });
@@ -275,11 +303,12 @@ export function installDonors(app, { database, requirePermission, asyncRoute, ho
   }));
 
   app.post(donor + "/donations", view, route(async (request, response) => {
-    const date = text(request.body?.date);
     const id = await inTransaction(database, async (client) => {
+      const { date: today } = await applicationDate(client, true);
+      const date = request.body?.date === undefined ? today : text(request.body.date);
       const row = await lockDonor(client, request.params.ref);
       const recordedInstitution = request.user.donor_ref ? null : (await institution(client, request.user)).institution_name;
-      const id = await recordDonation(client, row, date, request.user, recordedInstitution);
+      const id = await recordDonation(client, row, date, request.user, recordedInstitution, today);
       await audit(client, "donation_recorded", request, { ref: row.ref, donationId: id });
       return id;
     });
@@ -291,17 +320,19 @@ export function installDonors(app, { database, requirePermission, asyncRoute, ho
     const reason = text(request.body?.reason);
     ensure(await runAuth("donor-restriction", [reason]));
     await inTransaction(database, async (client) => {
+      const { date: today } = await applicationDate(client, true);
       const row = await lockDonor(client, request.params.ref);
       const { rows: [entry] } = await client.query(`
         SELECT id, to_char(donation_date, 'YYYY-MM-DD') AS date,
-               EXISTS (SELECT 1 FROM request_contribution WHERE donation_id = donor_donation.id) AS linked
+               (EXISTS (SELECT 1 FROM request_contribution WHERE donation_id = donor_donation.id)
+                OR EXISTS (SELECT 1 FROM bank_stock_transaction WHERE donation_id = donor_donation.id)) AS linked
           FROM donor_donation WHERE donor_ref = $1 AND id::text = $2
       `, [row.ref, request.params.id]);
       if (!entry) throw new DonorError(404, "not-found", "Donation not found.");
       if (await runAuth("request-donation-correction", [entry.linked ? "1" : "0", entry.date, date]) === "linked-donation") {
-        throw new DonorError(409, "linked-donation", "This donation date is tied to a completed request contribution.");
+        throw new DonorError(409, "linked-donation", "This donation date is tied to a completed contribution or inventory credit.");
       }
-      await validateHistory(client, row, date, "correct", entry.id);
+      await validateHistory(client, row, date, "correct", entry.id, null, today);
       await client.query("UPDATE donor_donation SET donation_date = $1::date, corrected_at = CURRENT_TIMESTAMP, corrected_by = $2 WHERE id = $3", [
         date, request.user.username, entry.id
       ]);
@@ -314,9 +345,17 @@ export function installDonors(app, { database, requirePermission, asyncRoute, ho
 
   app.post(donor + "/proposals", maintain, route(async (request, response) => {
     const id = await inTransaction(database, async (client) => {
+      await applicationDate(client, true);
       const row = await lockDonor(client, request.params.ref);
       const before = profile(row);
-      const after = values(request.body, profileKeys, before);
+      const { latitude, longitude, ...profileInput } = request.body ?? {};
+      const after = values(profileInput, profileKeys, before);
+      if (latitude !== undefined || longitude !== undefined) {
+        const pin = coordinateFields(latitude, longitude);
+        await validateLocation(after.address, pin.latitude, pin.longitude);
+        Object.assign(before, { latitude: row.latitude?.toString() ?? "", longitude: row.longitude?.toString() ?? "" });
+        Object.assign(after, pin);
+      }
       await validateIdentity(after, client);
       await validateContacts(after);
       await validateHistory(client, { ...after, ref: row.ref }, "", "profile", null, row);
@@ -333,6 +372,7 @@ export function installDonors(app, { database, requirePermission, asyncRoute, ho
   app.patch(donor + "/proposals/:id", self, route(async (request, response) => {
     const decision = text(request.body?.decision);
     await inTransaction(database, async (client) => {
+      await applicationDate(client, true);
       const row = await lockDonor(client, request.params.ref);
       const { rows: [proposal] } = await client.query(
         "SELECT id, status, base_revision, new_values FROM donor_profile_proposal WHERE donor_ref = $1 AND id::text = $2",

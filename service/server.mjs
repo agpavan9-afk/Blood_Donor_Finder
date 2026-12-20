@@ -8,9 +8,11 @@ import express from "express";
 import { createDatabase, inTransaction, loadLocalEnvironment, logDatabaseError } from "./database.mjs";
 import { installAuth } from "./auth.mjs";
 import { authBinary, runAuth } from "./auth-engine.mjs";
-import { installDonors } from "./donors.mjs";
+import { installDonors, summaries } from "./donors.mjs";
 import { installRequests } from "./requests.mjs";
 import { installAdmin } from "./admin.mjs";
+import { installAdminRecords } from "./admin-records.mjs";
+import { applicationDate, installApplicationDate } from "./application-date.mjs";
 
 let database;
 try {
@@ -41,6 +43,7 @@ const MATCHER_BINARY = path.resolve(
 
 const BLOOD_GROUPS = Object.freeze(["O-", "O+", "A-", "A+", "B-", "B+", "AB-", "AB+"]);
 const BLOOD_GROUP_CODE = new Map(BLOOD_GROUPS.map((group, index) => [group, index]));
+BLOOD_GROUP_CODE.set("ALL", BLOOD_GROUPS.length);
 const HOSPITALS = Object.freeze([
   { id: 1, name: "Bengaluru Pilot Hospital – Central", city: "Bengaluru", latitude: 12.9634, longitude: 77.5739 },
   { id: 2, name: "Bengaluru Pilot Hospital – South", city: "Bengaluru", latitude: 12.9299, longitude: 77.5908 },
@@ -201,6 +204,7 @@ app.get("/api/health", (request, response) => {
 app.get("/donor-management.js", (request, response) => response.sendFile(path.join(serviceDirectory, "donor-management.js")));
 app.get("/request-management.js", (request, response) => response.sendFile(path.join(serviceDirectory, "request-management.js")));
 app.get("/bank-management.js", (request, response) => response.sendFile(path.join(serviceDirectory, "bank-management.js")));
+app.get("/status.js", (request, response) => response.sendFile(path.join(serviceDirectory, "status.js")));
 app.get("/location-map.js", (request, response) => response.sendFile(path.join(serviceDirectory, "location-map.js")));
 app.get("/admin-management.js", (request, response) => response.sendFile(path.join(serviceDirectory, "admin-management.js")));
 for (const asset of ["leaflet.js", "leaflet.css"]) {
@@ -214,9 +218,11 @@ const { allowed, requirePermission } = installAuth(app, {
 });
 const hospitalAccess = requirePermission("hospital");
 const donorProfileAccess = requirePermission("donor-profile", (request) => [request.user.donor_ref, request.params.ref]);
-installDonors(app, { database, requirePermission, asyncRoute, hospitals: HOSPITALS });
+installApplicationDate(app, { database, allowed, requirePermission, asyncRoute });
+installDonors(app, { database, allowed, requirePermission, asyncRoute, hospitals: HOSPITALS });
 installRequests(app, { database, allowed, requirePermission, asyncRoute, hospitals: HOSPITALS, runMatcher, demoMode: DEMO_MODE });
 installAdmin(app, { database, asyncRoute, requirePermission });
+installAdminRecords(app, { database, asyncRoute, requirePermission });
 
 app.get("/api/blood-groups", hospitalAccess, (request, response) => response.json(BLOOD_GROUPS));
 app.get("/api/hospitals", hospitalAccess, asyncRoute(async (request, response) => {
@@ -227,10 +233,7 @@ app.get("/api/hospitals", hospitalAccess, asyncRoute(async (request, response) =
 }));
 
 app.get("/api/donors", requirePermission("directory"), asyncRoute(async (request, response) => {
-  const { rows } = await database.query(`
-    SELECT ref, name, blood_group, city, available FROM donor
-    WHERE deactivated_at IS NULL AND ($1::text IS NULL OR ref = $1) ORDER BY ref
-  `, [request.user.donor_ref]);
+  const rows = await summaries(database, "", request.user.donor_ref);
   response.json(rows.map(publicDonor));
 }));
 
@@ -239,9 +242,7 @@ app.get("/api/donors/:ref", donorProfileAccess, asyncRoute(async (request, respo
     response.status(400).json({ error: "Invalid donor reference." });
     return;
   }
-  const { rows: [row] } = await database.query(
-    "SELECT ref, name, blood_group, city, available FROM donor WHERE ref = $1 AND deactivated_at IS NULL", [request.params.ref]
-  );
+  const [row] = await summaries(database, "", request.params.ref);
   if (!row) {
     response.status(404).json({ error: "Donor not found." });
     return;
@@ -263,21 +264,22 @@ app.put("/api/donors/:ref/availability", donorProfileAccess, asyncRoute(async (r
   const { ref } = request.params;
   const { available } = request.body;
   const updated = await inTransaction(database, async (client) => {
+    const { date } = await applicationDate(client, true);
     const result = await client.query(
       "UPDATE donor SET available = $1, availability_checked_at = $2 WHERE ref = $3 AND deactivated_at IS NULL", [available, now, ref]
     );
-    if (result.rowCount === 0) return false;
+    if (result.rowCount === 0) return null;
 
     await client.query("INSERT INTO audit_event (event_type, details) VALUES ('availability_updated', $1)", [
       JSON.stringify({ donorRef: ref, available })
     ]);
-    return true;
+    return (await summaries(client, "", ref, date))[0];
   });
   if (!updated) {
     response.status(404).json({ error: "Donor not found." });
     return;
   }
-  response.json({ donorRef: ref, available });
+  response.json({ donorRef: ref, available: updated.available, availability_preference: available });
 }));
 
 app.get("/api/staff/notifications/:staffId", hospitalAccess, (request, response) => response.json([]));
@@ -301,7 +303,7 @@ app.use((error, request, response, next) => {
 
 try {
   await access(authBinary);
-  await database.query("SELECT 1 FROM account_session CROSS JOIN contribution_annotation LIMIT 0");
+  await database.query("SELECT 1 FROM account_session CROSS JOIN contribution_annotation CROSS JOIN application_calendar CROSS JOIN bank_stock_transaction b WHERE b.reverses_transaction_id IS NULL LIMIT 0");
 } catch (error) {
   const message = error.code === "ENOENT" ? "Build the C authentication helper with npm run build:c" : error.code === "42P01"
     ? "PostgreSQL schema is missing. Run npm run db:migrate and npm run db:seed"

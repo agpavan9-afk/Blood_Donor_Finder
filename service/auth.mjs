@@ -1,5 +1,6 @@
 import { isVerifier, runAuth } from "./auth-engine.mjs";
 import { inTransaction } from "./database.mjs";
+import { applicationDate } from "./application-date.mjs";
 
 const sessionHours = 8;
 const cookieName = "bdf_session";
@@ -156,12 +157,13 @@ export function installAuth(app, { database, demoMode, sendPage, asyncRoute }) {
     if (!isVerifier(verifier)) return response.status(400).json({ error: registrationErrors[verifier] || registrationErrors.invalid });
     const date = typeof request.body?.birth_date === "string" ? request.body.birth_date : "";
     const gender = typeof request.body?.gender === "string" ? request.body.gender : "";
-    const { rows: [{ today }] } = await database.query("SELECT to_char(CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD') AS today");
-    const identity = await runAuth("donor-identity", [fields[2], fields[4], fields[3], gender, date, today, "optional"]);
-    if (identity !== "ok") return response.status(400).json({ error: "Enter a valid date of birth and gender." });
     try {
       const [username, , name, bloodGroup, city] = fields;
-      const { rows: [{ ref }] } = await database.query(`
+      const ref = await inTransaction(database, async (client) => {
+        const { date: today } = await applicationDate(client, true);
+        const identity = await runAuth("donor-identity", [name, city, bloodGroup, gender, date, today, "optional"]);
+        if (identity !== "ok") return null;
+        const { rows: [row] } = await client.query(`
         WITH profile AS (
           INSERT INTO donor (ref, name, blood_group, city, birth_date, gender, consent_current, blood_group_verified, profile_active)
           VALUES ('D' || nextval('donor_registration_ref'), $1, $2, $3, NULLIF($6, '')::date, NULLIF($7, ''), 0, 0, 0) RETURNING ref
@@ -170,7 +172,10 @@ export function installAuth(app, { database, demoMode, sendPage, asyncRoute }) {
           SELECT $4, $5, 'donor', ref FROM profile RETURNING donor_ref
         )
         SELECT donor_ref AS ref FROM registered
-      `, [name, bloodGroup, city, username, verifier, date, gender]);
+        `, [name, bloodGroup, city, username, verifier, date, gender]);
+        return row.ref;
+      });
+      if (!ref) return response.status(400).json({ error: "Enter a valid date of birth and gender." });
       response.status(201).json({ username, donorRef: ref, verified: false });
     } catch (error) {
       if (error.code === "23505" && error.constraint === "account_username_key") return duplicate();

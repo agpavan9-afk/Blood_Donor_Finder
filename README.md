@@ -106,17 +106,29 @@ The C helper validates roles and uses salted PBKDF2-HMAC-SHA-256 with 600,000 it
 
 The donor dashboard shows profile details, donation history, interval eligibility and medical restrictions. Donors manage their own availability, contact information, password, and donation history. Hospitals and Blood Banks share the donor registry, where they can create or deactivate accounts, manage verification and restrictions, correct donation records, and propose profile edits. Donors can review and decide on those proposals. Each institution can edit its own profile.
 
+Donors edit contact details, password, address, and pin in **Account Details**. **Donation History** counts the saved records. The Institution Map shows the donor pin for reference. In the registry, staff can propose a new address and pin through the same donor approval workflow. **Reset Location** reloads the last saved address and pin in the editor. Changes take effect only after saving or proposal approval.
+
 The prototype uses Bengaluru calendar dates and the requested whole-blood donation intervals of 90 days for males and 120 days for females. Missing eligibility data is shown as undetermined. Verification and availability are separate from the interval and restriction checks. [National Standards for Blood Centres](https://clinicalestablishments.mohfw.gov.in/sites/default/files/2023-03/1491.pdf#page=97)
 
 Migration `003` carries the legacy last-donation dates into the donation history. It preserves existing accounts and records. Existing donors with missing birth dates or gender can complete those fields through a profile proposal.
 
+## Application date
+
+Every dashboard displays the shared application date. In local demo mode, any signed-in account can choose a date or use **Reset to Today**. The setting persists in PostgreSQL. C resolves today's date in Asia/Kolkata and uses the effective date for age, eligibility, donations, requests, contributions, and inventory. Session expiry and audit timestamps use real time.
+
+Donors keep a saved availability preference. Ineligible donors and donors with undetermined eligibility show as unavailable until they become eligible. Selecting an earlier date keeps newer records in history and blocks donations, request actions and stock movements that would conflict with them.
+
 ## Blood requests
 
-Hospitals and Blood Banks can open **Requests** to create a general or targeted request, review recommendations, invite donors, and track contributed units. Institutions own the requests they create. Donors use **Request notifications** to review invitations, compatible general requests, and past responses.
+Hospitals and Blood Banks can open **Requests** to choose a purpose and track collected units. Emergency and normal requests use a specific blood group and a finite quantity, and can invite individual donors. Only Hospitals with an emergency request can invite Blood Banks. Blood Donation Camps are general requests. They can collect a specific group or all groups, and can have a finite quantity or **No Limit**. A finite camp is fulfilled when it reaches its quantity. An unlimited camp stays active until closed or withdrawn. Donors use **Request notifications** to review invitations, compatible offers, and past responses.
 
 Accepting records one completed donation in this academic demo. The server rechecks request capacity, compatibility and the donor's current eligibility before recording it. A request-linked donation date is protected from standalone corrections. Distance is shown when routing coordinates are available. The matcher applies preliminary red-cell ABO/Rh compatibility. [Blood safety and matching](https://www.hematology.org/Resources/Patients/Blood-Basics/Blood-Banking-and-Donation/Blood-Safety-and-Matching)
 
 Migration `004` preserves legacy requests and their original shortlist status. A legacy shortlist contributes zero units. Legacy cancellations appear in Withdrawn requests.
+
+Migration `007` adds the calendar, request purposes, and effective dates while keeping existing requests and contributions. It maps legacy urgent or emergency requests and requests with Bank invitations to Emergency Requirement. Other legacy requests map to Normal Requirement. No reseed is required for this migration.
+
+Hospitals can browse all active Blood Banks and their eight-group stock as of the application date. Blood Banks can browse active Hospitals. Requests use the saved institution pin for recommendations. The Bank invitation inbox displays both the overall request progress and the Bank's own invitation progress.
 
 ## Blood Bank inventory and Hospital transfers
 
@@ -133,6 +145,8 @@ Donors can open **Institution map** from their dashboard, filter Hospitals and B
 Institution profiles use public contact information. These accounts are academic simulations. The profile and map references are [St. John's](https://www.stjohns.in/brigade-meadows/our-story), [Manipal](https://www.manipalhospitals.com/oldairportroad/contact-us/), [Bangalore Baptist](https://bbh.org.in/contact/), [Rotary Bangalore-TTK](https://www.bmstindia.org/rotary-ttk-blood-bank), [Karnataka Red Cross](https://redcrosskarnataka.org/karnataka-red-cross-blood-centre/), and [Sankalp](https://www.sankalpindia.net/node/5802). Manipal, Rotary, and Red Cross use approximate pins. The [Sankalp map feature](https://mapcarta.com/W1255318797) is based on OpenStreetMap. Donor pins are fictional neighborhood points.
 
 Admin can create, search, correct, deactivate and restore accounts, reset passwords, manage donor verification and restrictions, and correct standalone donation records. The Requests workspace supports review, edits and withdrawal of pending requests, and audited notes on posted contributions. Bank inventory adjustments append ledger entries. Posted transfers and linked donation records retain their original quantities and dates.
+
+Migration `008` supports confirmed Admin deletion and adds pin changes to donor profile revision checks. Deleting a request removes its invitations, responses and contributions while retaining posted donations and stock movements. Deleting a linked donation can reopen a fulfilled request and posts a compensating Bank ledger entry when the donation added stock. Deletion is rejected when reconciliation would overdraw inventory or conflict with subsequent dated activity. Both operations save audit snapshots.
 
 ## Architecture and complexity
 
