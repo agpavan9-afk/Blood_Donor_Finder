@@ -1,0 +1,52 @@
+CREATE TABLE IF NOT EXISTS donor (
+  id INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  ref TEXT UNIQUE NOT NULL,
+  name TEXT NOT NULL,
+  blood_group TEXT NOT NULL,
+  city TEXT NOT NULL,
+  latitude DOUBLE PRECISION NOT NULL,
+  longitude DOUBLE PRECISION NOT NULL,
+  last_donation DATE,
+  available SMALLINT NOT NULL DEFAULT 0 CHECK (available IN (0, 1)),
+  consent_current SMALLINT NOT NULL DEFAULT 1 CHECK (consent_current IN (0, 1)),
+  blood_group_verified SMALLINT NOT NULL DEFAULT 1 CHECK (blood_group_verified IN (0, 1)),
+  profile_active SMALLINT NOT NULL DEFAULT 1 CHECK (profile_active IN (0, 1)),
+  eta_minutes DOUBLE PRECISION NOT NULL DEFAULT 30,
+  consent_checked_at BIGINT NOT NULL DEFAULT 0,
+  availability_checked_at BIGINT NOT NULL DEFAULT 0,
+  eta_checked_at BIGINT NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS hospital_request (
+  id INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  hospital_name TEXT NOT NULL,
+  blood_group TEXT NOT NULL,
+  units_needed INTEGER NOT NULL,
+  location_city TEXT NOT NULL,
+  latitude DOUBLE PRECISION NOT NULL,
+  longitude DOUBLE PRECISION NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'matched', 'cancelled'))
+);
+
+CREATE TABLE IF NOT EXISTS notification (
+  id INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  staff_id INTEGER NOT NULL,
+  message TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  read SMALLINT NOT NULL DEFAULT 0 CHECK (read IN (0, 1))
+);
+
+CREATE TABLE IF NOT EXISTS audit_event (
+  id INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  event_type TEXT NOT NULL,
+  details TEXT,
+  ts TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS daily_stats (
+  date DATE PRIMARY KEY,
+  donors_registered INTEGER NOT NULL DEFAULT 0,
+  requests_created INTEGER NOT NULL DEFAULT 0,
+  matches_made INTEGER NOT NULL DEFAULT 0
+);

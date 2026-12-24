@@ -1,5 +1,7 @@
 #include "matcher.h"
 
+#include <ctype.h>
+#include <errno.h>
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -23,6 +25,60 @@ static int only_space_after(const char *line, int pos) {
     return line[pos] == '\0';
 }
 
+static int read_int64(const char **cursor, int64_t *value) {
+    char *end;
+    errno = 0;
+    intmax_t parsed = strtoimax(*cursor, &end, 10);
+    if (end == *cursor || errno == ERANGE || parsed < INT64_MIN || parsed > INT64_MAX ||
+        (*end && !isspace((unsigned char)*end))) return 0;
+    *value = (int64_t)parsed;
+    *cursor = end;
+    return 1;
+}
+
+static int read_reference(const char **cursor, uint64_t *value) {
+    const char *start = *cursor;
+    while (isspace((unsigned char)*start)) start++;
+    if (*start == '-') return 0;
+
+    char *end;
+    errno = 0;
+    uintmax_t parsed = strtoumax(start, &end, 10);
+    if (end == start || errno == ERANGE || parsed > UINT64_MAX ||
+        (*end && !isspace((unsigned char)*end))) return 0;
+    *value = (uint64_t)parsed;
+    *cursor = end;
+    return 1;
+}
+
+static int parse_request(const char *line, BDFMatchRequest *request) {
+    int group, used;
+    if (sscanf(line, "%d\t%lf\t%lf\t%lf\t%lf%n", &group, &request->latitude,
+               &request->longitude, &request->radius_km, &request->max_eta_minutes, &used) != 5) return 0;
+    request->requested_group = (BDFBloodGroup)group;
+
+    const char *tail = line + used;
+    return read_int64(&tail, &request->now_epoch) &&
+           read_int64(&tail, &request->max_consent_age_seconds) &&
+           read_int64(&tail, &request->max_availability_age_seconds) &&
+           read_int64(&tail, &request->max_eta_age_seconds) &&
+           sscanf(tail, "%lf%n", &request->eta_weight, &used) == 1 && only_space_after(tail, used);
+}
+
+static int parse_candidate(const char *line, BDFDonorCandidate *donor) {
+    int group, used;
+    if (!read_reference(&line, &donor->donor_ref) ||
+        sscanf(line, "%d\t%lf\t%lf\t%lf\t%d\t%d\t%d\t%d%n", &group,
+               &donor->latitude, &donor->longitude, &donor->eta_minutes, &donor->consent_current,
+               &donor->available, &donor->blood_group_verified, &donor->profile_active, &used) != 8) return 0;
+    donor->blood_group = (BDFBloodGroup)group;
+
+    const char *tail = line + used;
+    return read_int64(&tail, &donor->consent_checked_at) &&
+           read_int64(&tail, &donor->availability_checked_at) &&
+           read_int64(&tail, &donor->eta_checked_at) && only_space_after(tail, 0);
+}
+
 static int priority_mode(void) {
     char line[LINE_SIZE]; int severity, used = 0;
     double scarcity, waiting, severity_weight, scarcity_weight, waiting_weight;
@@ -43,36 +99,16 @@ int main(int argc, char **argv) {
     if (argc != 1) { fputs("unsupported command\n", stderr); return 2; }
     char line[LINE_SIZE];
     BDFMatchRequest request;
-    int group, used = 0;
-    long long now, max_consent_age, max_availability_age, max_eta_age;
-    if (read_input_line(line, sizeof line) != 1 ||
-        sscanf(line, "%d\t%lf\t%lf\t%lf\t%lf\t%lld\t%lld\t%lld\t%lld\t%lf%n",
-               &group, &request.latitude, &request.longitude, &request.radius_km,
-               &request.max_eta_minutes, &now, &max_consent_age, &max_availability_age, &max_eta_age,
-               &request.eta_weight, &used) != 10 || !only_space_after(line, used)) {
+    if (read_input_line(line, sizeof line) != 1 || !parse_request(line, &request)) {
         fputs("invalid request input\n", stderr); return 2;
     }
-    request.requested_group = (BDFBloodGroup)group;
-    request.now_epoch = (int64_t)now;
-    request.max_consent_age_seconds = (int64_t)max_consent_age;
-    request.max_availability_age_seconds = (int64_t)max_availability_age;
-    request.max_eta_age_seconds = (int64_t)max_eta_age;
 
     BDFDonorCandidate *candidates = NULL;
     size_t count = 0, capacity = 0;
     int line_status;
     while ((line_status = read_input_line(line, sizeof line)) == 1) {
         BDFDonorCandidate d;
-        unsigned long long ref;
-        long long consent_at, available_at, eta_at;
-        int donor_group, consent, available, verified, active;
-        used = 0;
-        const char *start = line;
-        while (*start == ' ' || *start == '\t') start++;
-        int fields = *start == '-' ? 0 : sscanf(line, "%llu\t%d\t%lf\t%lf\t%lf\t%d\t%d\t%d\t%d\t%lld\t%lld\t%lld%n",
-                            &ref, &donor_group, &d.latitude, &d.longitude, &d.eta_minutes,
-                            &consent, &available, &verified, &active, &consent_at, &available_at, &eta_at, &used);
-        if (fields != 12 || !only_space_after(line, used)) {
+        if (!parse_candidate(line, &d)) {
             free(candidates); fputs("invalid candidate input\n", stderr); return 2;
         }
         if (count >= MAX_CANDIDATES) {
@@ -87,11 +123,6 @@ int main(int argc, char **argv) {
             if (!grown) { free(candidates); fputs("out of memory\n", stderr); return 2; }
             candidates = grown; capacity = next;
         }
-        d.donor_ref = (uint64_t)ref; d.blood_group = (BDFBloodGroup)donor_group;
-        d.consent_current = consent; d.available = available; d.blood_group_verified = verified;
-        d.profile_active = active; d.consent_checked_at = (int64_t)consent_at;
-        d.availability_checked_at = (int64_t)available_at;
-        d.eta_checked_at = (int64_t)eta_at;
         candidates[count++] = d;
     }
     if (line_status < 0) {

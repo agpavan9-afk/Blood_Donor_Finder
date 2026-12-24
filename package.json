@@ -6,7 +6,10 @@
   "type": "module",
   "scripts": {
     "build:c": "node scripts/build-c.mjs",
-    "check": "node --check service/server.mjs && node --check scripts/build-c.mjs && node --check scripts/test.mjs",
+    "check": "node --check service/server.mjs && node --check service/database.mjs && node --check service/application-date.mjs && node --check service/auth.mjs && node --check service/auth-engine.mjs && node --check service/donors.mjs && node --check service/donor-management.js && node --check service/requests.mjs && node --check service/request-management.js && node --check service/banks.mjs && node --check service/bank-management.js && node --check service/admin.mjs && node --check service/admin-records.mjs && node --check service/admin-management.js && node --check service/location-map.js && node --check service/status.js && node --check scripts/database.mjs && node --check scripts/bengaluru-seed.mjs && node --check scripts/legacy-test-fixtures.mjs && node --check scripts/build-c.mjs && node --check scripts/test.mjs",
+    "db:check": "node scripts/database.mjs check",
+    "db:migrate": "node scripts/database.mjs migrate",
+    "db:seed": "node scripts/database.mjs seed",
     "start": "node service/server.mjs",
     "test": "npm run build:c && node scripts/test.mjs"
   },
@@ -16,7 +19,7 @@
   },
   "dependencies": {
     "express": "^4.19.2",
-    "sqlite": "^5.0.2",
-    "sqlite3": "^6.0.1"
+    "leaflet": "1.9.4",
+    "pg": "^8.23.1"
   }
 }

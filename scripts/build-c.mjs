@@ -18,13 +18,19 @@ const targets = [
     name: "C donor matching engine",
     sources: ["core/matcher.c", "core/matcher_cli.c"],
     output: path.join("core", `bdf_matcher_cli${executableSuffix}`)
+  },
+  {
+    name: "C authentication helper",
+    sources: ["core/matcher.c", "core/auth_cli.c", "core/donor.c", "core/request.c", "core/bank.c"],
+    libraries: process.platform === "win32" ? [] : ["-lcrypto"],
+    output: path.join("core", `bdf_auth_cli${executableSuffix}`)
   }
 ];
 
 for (const target of targets) {
   const result = spawnSync(
     compiler,
-    [...commonFlags, ...target.sources, "-lm", "-o", target.output],
+    [...commonFlags, ...target.sources, "-lm", ...(target.libraries ?? []), "-o", target.output],
     { cwd: projectDirectory, stdio: "inherit", windowsHide: true }
   );
 
