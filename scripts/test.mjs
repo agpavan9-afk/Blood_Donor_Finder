@@ -103,6 +103,9 @@ async function testBrowserSyntax() {
   new Script(await readFile(path.join(projectDirectory, "service", "donor-management.js"), "utf8"), { filename: "service/donor-management.js" });
   new Script(await readFile(path.join(projectDirectory, "service", "request-management.js"), "utf8"), { filename: "service/request-management.js" });
   new Script(await readFile(path.join(projectDirectory, "service", "bank-management.js"), "utf8"), { filename: "service/bank-management.js" });
+  for (const file of ["presentation.js", "admin-management.js", "location-map.js", "status.js"]) {
+    new Script(await readFile(path.join(projectDirectory, "service", file), "utf8"), { filename: "service/" + file });
+  }
 }
 
 async function startTestService(connectionString, demoMode = true) {
@@ -337,6 +340,11 @@ async function testAccountFlows(primary, database, connectionString) {
   const logout = () => request("/api/auth/logout", { method: "POST" });
 
   await logout();
+  for (const [asset, type] of [["workspace.css", /text\/css/], ["presentation.js", /javascript/]]) {
+    const response = await http('/' + asset);
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get('content-type'), type);
+  }
   for (const page of ["/login/donor", "/login/organization", "/register/donor"]) {
     const response = await http(page, { redirect: "manual" });
     assert.equal(response.status, 200);

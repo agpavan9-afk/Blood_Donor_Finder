@@ -70,6 +70,15 @@ window.createRequestManagement = function ({ api, escapeHtml: esc, heading, show
   }
 
   function requestDetails(row, matches, banks, isBank, admin) {
+    const totals = [
+      ["Requested units", row.units_needed === null ? "No limit" : row.units_needed],
+      ["Fulfilled units", row.fulfilled_units],
+      ["Remaining units", row.remaining_units === null ? "No limit" : row.remaining_units],
+      ["From donors", row.contributions.filter((entry) => entry.source_kind !== "blood-bank").reduce((sum, entry) => sum + entry.units, 0)],
+      ["From Blood Banks", row.contributions.filter((entry) => entry.source_kind === "blood-bank").reduce((sum, entry) => sum + entry.units, 0)]
+    ];
+    const metrics = '<dl class="request-metrics">' + totals.map(([label, value]) =>
+      '<div><dt>' + label + '</dt><dd>' + text(value) + '</dd></div>').join('') + '</dl>';
     const contributions = table(["Contributor", "Source", "Actual group", "Units", "Contribution date", "Donation record"], row.contributions.map((entry) =>
       '<tr><td>' + text(entry.name) + (entry.donor_ref ? ' · ' + text(entry.donor_ref) : '') + '</td><td>' +
       (entry.source_kind === "blood-bank" ? "Blood Bank" : "Donor") + '</td><td>' + text(entry.actual_blood_group) + '</td><td>' +
@@ -110,7 +119,7 @@ window.createRequestManagement = function ({ api, escapeHtml: esc, heading, show
       (admin ? button("Delete request", "data-delete-request") : "") + '</div>') +
       panel("Request details", '<div class="management-statuses">' + status(row) + '<span>' + text(group(row.blood_group)) + '</span><span>' +
         purposeBadge(row) + '</span><span>' + progress(row) + '</span><span>' + remaining(row) + '</span></div>' +
-        '<p class="form-help">Requested by ' + text(row.requester_name || row.hospital_name) + ' · ' + date(row.opened_on) + '</p>' +
+      metrics + '<p class="form-help">Requested by ' + text(row.requester_name || row.hospital_name) + ' · ' + date(row.opened_on) + '</p>' +
         (row.legacy_status === "matched" ? '<p class="form-help">Legacy shortlist recorded. Contributions are listed below.</p>' : "")) +
       (!admin && row.status === "pending" ? panel("Donor recommendations", button("Find donors", "data-rank") + ranked + '<div data-donor-map></div>') : "") +
       (!admin && !isBank && row.status === "pending" && row.purpose === "emergency" ?
@@ -278,13 +287,13 @@ window.createRequestManagement = function ({ api, escapeHtml: esc, heading, show
           showToast("Invitation sent.");
         } else if (data.profile) { openProfile(data.profile); return; }
         else if (data.deleteRequest !== undefined) {
-          if (!window.confirm("Permanently delete this request and its invitations and contributions? Recorded donations and stock movements will be retained.")) return;
+          if (!await window.bdfConfirm("Permanently delete this request and its invitations and contributions? Recorded donations and stock movements will be retained.")) return;
           await write(url, "DELETE", { confirmation: String(selected) });
           selected = ranks = banks = null;
           showToast("Request deleted.");
         }
         else if (data.finish) {
-          if (!window.confirm((data.finish === "close" ? "Close this campaign" : "Withdraw this request") + " and retain recorded contributions?")) return;
+          if (!await window.bdfConfirm((data.finish === "close" ? "Close this campaign" : "Withdraw this request") + " and retain recorded contributions?")) return;
           await write(url + "/" + data.finish, "POST");
           ranks = null;
           banks = null;

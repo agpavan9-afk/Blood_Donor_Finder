@@ -16,6 +16,14 @@ Blood Donor Finder is a Bengaluru-focused research and education prototype for s
 
 The C engine only creates a technical shortlist. It does not establish donation eligibility, blood-component suitability, crossmatch compatibility, or authorization to contact a donor.
 
+## Frontend workspace
+
+The shared vanilla HTML/CSS/JavaScript interface uses a white and crimson visual system across both login pages, donor registration, and all four portals. `service/workspace.css` contains the responsive design tokens and components; `service/presentation.js` handles accessible confirmation dialogs, mobile navigation and scrollable tables. No frontend framework or external font service is required.
+
+On narrow screens, use **Open navigation** to access the same role-specific sections. The shared application-date picker stays at the top of every dashboard and is editable only in authorized local demo mode. Map legends distinguish Hospitals (+), Blood Banks (B) and Donors (D). Location editors identify unsaved changes; **Reset Location** restores the saved address and pin without writing to the database. Inventory cards show all eight blood groups, with the full stock ledger below. Request details separate requested, fulfilled and remaining units and contributions by source.
+
+In local demo mode, expand **Local demonstration accounts** and select a username to fill the sign-in form. The password visibility control applies only to that form. All displayed credentials still come from the existing synthetic-account API. Destructive actions require confirmation; validation and authorization remain in C. The redesign requires no database migration, reseeding or new runtime dependency.
+
 ## Application flow
 
 1. A Hospital or Blood Bank creates a blood request for a blood group and quantity.

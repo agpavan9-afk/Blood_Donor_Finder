@@ -15,7 +15,9 @@ window.createAdminManagement = function (ui, maps) {
       '<div class="form-actions"><button class="button" type="submit">' + label + '</button></div><p role="alert" class="form-message error"></p></form>';
   }
 
-  function panel(label, body) {
+  function panel(label, body, collapsible = false) {
+    if (collapsible) return '<details class="panel management-panel"><summary class="panel-head">' + label +
+      '</summary><div class="panel-body">' + body + '</div></details>';
     return '<section class="panel location-panel"><h2 class="panel-title">' + label + '</h2>' + body + '</section>';
   }
 
@@ -32,7 +34,7 @@ window.createAdminManagement = function (ui, maps) {
     async function refresh() {
       if (!host.isConnected) return;
       const stats = await api("/admin/statistics");
-      const metrics = '<div class="management-statuses">' + Object.entries(statisticsLabels)
+      const metrics = '<div class="admin-metrics">' + Object.entries(statisticsLabels)
         .map(([key, label]) => '<span>' + esc(label) + ' <strong>' + esc(stats[key]) + '</strong></span>').join("") + '</div>';
       if (!selected) {
         const rows = await api(root + "?q=" + encodeURIComponent(query));
@@ -42,14 +44,17 @@ window.createAdminManagement = function (ui, maps) {
             window.bdfStatus.badge("inactive", "Inactive") : window.bdfStatus.badge("active", "Active")) + '</td><td>' +
           '<button class="button button-secondary" data-admin-account="' + esc(row.id) + '">Open account</button></td></tr>').join("");
         host.innerHTML = heading("Administration", "Admin dashboard", "Accounts, records, requests and inventory.", "") +
-          panel("Statistics", metrics) + panel("Accounts",
+          metrics + panel("Account registry",
             form("search", '<label>Search accounts<input class="form-input" name="q" value="' + esc(query) + '"></label>', "Search") +
             '<div class="table-wrap"><table><thead><tr><th>Username</th><th>Name</th><th>Role</th><th>Status</th><th>Action</th></tr></thead><tbody>' +
             (accounts || '<tr><td colspan="5">No matching accounts.</td></tr>') + '</tbody></table></div>') +
           panel("Create account", '<label>Account role<select class="form-input" data-admin-role>' +
             ["donor", "hospital", "blood-bank"].map((role) => '<option value="' + role + '"' +
               (role === createRole ? " selected" : "") + '>' + roleNames[role] + '</option>').join("") +
-            '</select></label>' + form("create", profile(createRole, {}, true), "Create account"));
+            '</select></label>' + form("create", profile(createRole, {}, true), "Create account"), true);
+        const createPanel = host.querySelector("details");
+        createPanel.open = Boolean(host.dataset.creating);
+        createPanel.addEventListener("toggle", () => { host.dataset.creating = createPanel.open ? "1" : ""; });
         maps.picker(host.querySelector("[data-create-location]"));
         return;
       }
@@ -111,7 +116,7 @@ window.createAdminManagement = function (ui, maps) {
         if (button.hasAttribute("data-admin-back")) selected = undefined;
         if (button.dataset.adminAccount) selected = button.dataset.adminAccount;
         if (button.dataset.adminState) {
-          if (!window.confirm(button.textContent + "?")) return;
+          if (!await window.bdfConfirm(button.textContent + "?")) return;
           await send(root + "/" + selected + "/state", "PUT", { action: button.dataset.adminState });
           showToast("Account status updated");
         }

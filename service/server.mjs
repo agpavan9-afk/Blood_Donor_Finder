@@ -205,6 +205,8 @@ app.get("/donor-management.js", (request, response) => response.sendFile(path.jo
 app.get("/request-management.js", (request, response) => response.sendFile(path.join(serviceDirectory, "request-management.js")));
 app.get("/bank-management.js", (request, response) => response.sendFile(path.join(serviceDirectory, "bank-management.js")));
 app.get("/status.js", (request, response) => response.sendFile(path.join(serviceDirectory, "status.js")));
+app.get("/workspace.css", (request, response) => response.sendFile(path.join(serviceDirectory, "workspace.css")));
+app.get("/presentation.js", (request, response) => response.sendFile(path.join(serviceDirectory, "presentation.js")));
 app.get("/location-map.js", (request, response) => response.sendFile(path.join(serviceDirectory, "location-map.js")));
 app.get("/admin-management.js", (request, response) => response.sendFile(path.join(serviceDirectory, "admin-management.js")));
 for (const asset of ["leaflet.js", "leaflet.css"]) {
