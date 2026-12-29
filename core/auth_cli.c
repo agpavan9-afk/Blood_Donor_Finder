@@ -225,7 +225,8 @@ int main(int argc, char **argv) {
     int count;
     if (!strcmp(command, "hash")) count = 1;
     else if (!strcmp(command, "institution-profile")) count = 2;
-    else if (!strcmp(command, "demo") || !strcmp(command, "admin-state") || !strcmp(command, "admin-target")) count = 3;
+    else if (!strcmp(command, "demo")) count = 4;
+    else if (!strcmp(command, "admin-state") || !strcmp(command, "admin-target")) count = 3;
     else if (!strcmp(command, "admin-password") || !strcmp(command, "admin-note") || !strcmp(command, "institution-website")) count = 1;
     else if (!strcmp(command, "account-name")) count = 1;
     else if (!strcmp(command, "change-password")) count = 3;
@@ -242,6 +243,7 @@ int main(int argc, char **argv) {
         if (!read_field(fields[i])) {
             if (!strcmp(command, "register")) puts("invalid");
             else if (!strcmp(command, "login")) puts("denied");
+            else if (!strcmp(command, "demo") && i == 3) { fields[i][0] = '\0'; continue; }
             else return 1;
             return 0;
         }
@@ -299,14 +301,23 @@ int main(int argc, char **argv) {
     if (!strcmp(command, "demo")) {
         if (strcmp(fields[1], "1")) { puts(""); return 0; }
         char candidate[64];
-        const char *known = demo_password;
+        const char *known = NULL;
         if (*fields[2]) {
             if (!valid_username(fields[2])) { puts(""); return 0; }
             snprintf(candidate, sizeof candidate, "Bengaluru-%s-26!", fields[2]);
             known = candidate;
+        } else if (valid_username(fields[3])) {
+            /* Demo accounts created without a demo_key use their username-derived demo password. */
+            snprintf(candidate, sizeof candidate, "Bengaluru-%s-26!", fields[3]);
+            known = candidate;
         }
-        int result = verify(known, fields[0]);
+        int result = known ? verify(known, fields[0]) : 0;
         if (result < 0) return 1;
+        if (!result && !*fields[2]) {
+            int legacy = verify(demo_password, fields[0]);
+            if (legacy < 0) return 1;
+            if (legacy) { known = demo_password; result = 1; }
+        }
         /* Admin's known local password is deliberately omitted from the public lists. */
         puts(result ? known : "");
         return 0;

@@ -125,7 +125,12 @@ window.createDonorManagement = function ({ api, escapeHtml: esc, heading, showTo
           profileFields([...identity, "mobile", "email"], row) + '<div data-proposed-location></div>', "Send proposal")) +
           panel("Deactivate donor", '<p>Deactivation blocks sign-in and retains donation history.</p><button class="button button-secondary" type="button" data-deactivate>Deactivate donor</button>', true))
       : "";
-    return profile + proposals(row, staff) + controls + history(row, staff, admin);
+    const identityCard = '<section class="donor-identity" aria-label="Donor identity"><span class="identity-group">' +
+      text(row.blood_group) + '</span><div><p class="eyebrow">' + (staff ? 'Donor profile' : 'Your contribution matters') +
+      '</p><h2>' + text(row.name) + '</h2><p>' + text(row.city) + ' · ' + text(row.ref) +
+      '</p></div><div class="identity-status">' + pill(row) + '</div></section>';
+    return identityCard + '<div class="donor-layout"><div>' + profile + proposals(row, staff) + controls +
+      '</div><div>' + history(row, staff, admin) + '</div></div>';
   }
 
   function register(rows, filters) {
@@ -236,13 +241,13 @@ window.createDonorManagement = function ({ api, escapeHtml: esc, heading, showTo
         else if (verification !== undefined) await send(url + "/verification", "PUT", { verified: verification === "1" });
         else if (decision) await send(url + "/proposals/" + encodeURIComponent(proposal), "PATCH", { decision });
         else if (deleteDonation) {
-          if (!window.confirm("Permanently delete this donation? Any linked request and Bank stock will be reconciled.")) return;
+          if (!await window.bdfConfirm("Permanently delete this donation? Any linked request and Bank stock will be reconciled.")) return;
           await send(url + "/donations/" + encodeURIComponent(deleteDonation), "DELETE", { confirmation: deleteDonation });
           showToast("Donation deleted.");
         }
         else if (removeRestriction !== undefined) await send(url + "/restriction", "PUT", { reason: "" });
         else if (deactivate !== undefined) {
-          if (!window.confirm("Deactivate this donor account and retain its history?")) return;
+          if (!await window.bdfConfirm("Deactivate this donor account and retain its history?")) return;
           await api(url, { method: "DELETE" });
           selected = "";
         } else return;

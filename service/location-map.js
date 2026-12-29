@@ -76,16 +76,27 @@ window.createLocationMaps = function ({ api, escapeHtml: esc, heading, showToast
 
   function picker(host, initial = {}) {
     let saved = initial;
-    host.innerHTML = '<label>Address<input class="form-input" name="address" maxlength="240"></label>' +
+    host.innerHTML = '<p class="pin-state" data-pin-state role="status">Saved location</p>' +
+      '<label class="form-field">Address<input class="form-input" name="address" maxlength="240"></label>' +
       canvas() + '<div class="form-grid"><label>Latitude<input class="form-input" name="latitude" inputmode="decimal"></label>' +
       '<label>Longitude<input class="form-input" name="longitude" inputmode="decimal"></label></div>' +
       '<div class="form-actions"><button class="button button-secondary" type="button" data-clear-pin>Clear pin</button>' +
       '<button class="button button-secondary" type="button" data-reset-pin>Reset Location</button></div>';
     const form = host.closest("form");
     const { address, latitude, longitude } = form.elements;
+    const pinState = host.querySelector('[data-pin-state]');
+    const updateState = () => {
+      const dirty = ['address', 'latitude', 'longitude'].some((key) =>
+        String(form.elements[key].value) !== String(saved[key] ?? ''));
+      pinState.dataset.dirty = String(dirty);
+      pinState.textContent = dirty ? 'Unsaved changes · Save or submit this form to apply the address and pin.' :
+        coords(saved) ? 'Saved location · Reset Location restores this address and pin.' : 'No saved pin · Choose a position on the map.';
+    };
+    host.addEventListener('input', updateState);
     const setPin = mount(host, [], ({ lat, lng }) => {
       latitude.value = lat.toFixed(5);
       longitude.value = lng.toFixed(5);
+      updateState();
     });
     const coords = (value) => {
       if (value.latitude === "" || value.longitude === "" || !position(value)) return null;
@@ -97,12 +108,14 @@ window.createLocationMaps = function ({ api, escapeHtml: esc, heading, showToast
       latitude.value = saved.latitude ?? "";
       longitude.value = saved.longitude ?? "";
       setPin?.(coords(saved));
+      updateState();
     };
     [latitude, longitude].forEach((field) => field.addEventListener("change", () => {
       setPin?.(coords({ latitude: latitude.value, longitude: longitude.value }));
+      updateState();
     }));
     host.querySelector("[data-reset-pin]").onclick = reset;
-    host.querySelector("[data-clear-pin]").onclick = () => { latitude.value = ""; longitude.value = ""; setPin?.(null); };
+    host.querySelector("[data-clear-pin]").onclick = () => { latitude.value = ""; longitude.value = ""; setPin?.(null); updateState(); };
     reset();
     return (next) => { saved = next; reset(); };
   }
@@ -143,7 +156,8 @@ window.createLocationMaps = function ({ api, escapeHtml: esc, heading, showToast
       '<option value="all">All institutions</option><option value="hospital">Hospitals</option><option value="blood-bank">Blood Banks</option>' +
       '<option value="compatible">Active compatible requests</option></select></label>') +
       '<button class="button button-secondary" data-location-refresh>Refresh map</button></div>' +
-      (role ? '' : '<p class="form-help">Red marker: Hospital · Purple marker: Blood Bank · Blue marker: Your location</p>') +
+      '<div class="map-legend" aria-label="Map legend"><span><i aria-hidden="true">+</i>Hospital</span><span><i class="bank" aria-hidden="true">B</i>Blood Bank</span>' +
+      (role ? '' : '<span><i class="donor" aria-hidden="true">D</i>Your location</span>') + '</div>' +
       canvas() + '<div data-location-list></div></section>';
     const filter = host.querySelector("[data-location-filter]");
     const list = host.querySelector("[data-location-list]");
@@ -160,7 +174,7 @@ window.createLocationMaps = function ({ api, escapeHtml: esc, heading, showToast
         '<thead><tr><th scope="col">Blood group</th><th scope="col">Units</th></tr></thead><tbody>' +
         site.stock.map(({ blood_group, available_units }) => '<tr><td>' + esc(blood_group) + '</td><td>' +
           window.bdfStatus.stock(available_units) + '</td></tr>').join('') + '</tbody></table></div>' : '';
-      list.innerHTML = rows.length ? rows.map((site) => '<details class="management-proposal"' + (role ? ' open' : '') + '><summary>' + esc(site.name) +
+      list.innerHTML = rows.length ? rows.map((site) => '<details class="management-proposal"><summary>' + esc(site.name) +
         (position(site) ? '' : ' · Location unavailable') + '</summary>' + details(site) + stock(site) + '</details>').join("") : '<p>No institutions match this filter.</p>';
     };
     const refresh = async (force = false) => {

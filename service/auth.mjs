@@ -99,7 +99,7 @@ export function installAuth(app, { database, demoMode, sendPage, asyncRoute }) {
     `, [roles]);
     const accounts = [];
     for (const row of rows) {
-      const password = await runAuth("demo", [row.password_hash, demo, row.demo_key]);
+      const password = await runAuth("demo", [row.password_hash, demo, row.demo_key, row.username]);
       accounts.push({ username: row.username, role: row.role, password: password || null });
     }
     response.json(accounts);

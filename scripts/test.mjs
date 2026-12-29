@@ -103,6 +103,11 @@ async function testBrowserSyntax() {
   new Script(await readFile(path.join(projectDirectory, "service", "donor-management.js"), "utf8"), { filename: "service/donor-management.js" });
   new Script(await readFile(path.join(projectDirectory, "service", "request-management.js"), "utf8"), { filename: "service/request-management.js" });
   new Script(await readFile(path.join(projectDirectory, "service", "bank-management.js"), "utf8"), { filename: "service/bank-management.js" });
+  for (const file of ["presentation.js", "admin-management.js", "location-map.js", "status.js"]) {
+    new Script(await readFile(path.join(projectDirectory, "service", file), "utf8"), { filename: "service/" + file });
+  }
+  const maps = await readFile(path.join(projectDirectory, "service", "location-map.js"), "utf8");
+  assert.match(maps, /<details class="management-proposal"><summary>/, "Institution details must start collapsed");
 }
 
 async function startTestService(connectionString, demoMode = true) {
@@ -195,6 +200,16 @@ async function testAuthEngine() {
   assert.equal(await runAuth("login", [registeredDonor.password, verifier, "organization", "donor", "0", "0"]), "denied");
   assert.equal(await runAuth("access", ["hospital", "0", "0", "hospital-record", "1", "2"]), "denied");
   assert.equal(await runAuth("access", ["blood-bank", "0", "0", "hospital", "", ""]), "denied");
+  const seeded = await runAuth("hash", ["Bengaluru-stjohns-26!"]);
+  assert.equal(await runAuth("demo", [seeded, "1", "stjohns", "stjohns"]), "Bengaluru-stjohns-26!");
+  assert.equal(await runAuth("demo", [seeded, "1", "stjohns"]), "Bengaluru-stjohns-26!");
+  assert.equal(await runAuth("demo", [seeded, "0", "stjohns", "stjohns"]), "");
+  const fresh = await runAuth("hash", ["Bengaluru-new.demo.hospital-26!"]);
+  assert.equal(await runAuth("demo", [fresh, "1", "new.demo.hospital", "new.demo.hospital"]), "Bengaluru-new.demo.hospital-26!");
+  assert.equal(await runAuth("demo", [fresh, "1", "", "new.demo.hospital"]), "Bengaluru-new.demo.hospital-26!");
+  assert.equal(await runAuth("demo", [await runAuth("hash", [demoPassword]), "1", "", "bank.temporary"]), demoPassword);
+  assert.equal(await runAuth("demo", [verifier, "1", "", "test.donor"]), "");
+  assert.equal(await runAuth("demo", [verifier, "1", "test.donor", "test.donor"]), "");
 }
 
 function offsetDate(date, days) {
@@ -337,6 +352,11 @@ async function testAccountFlows(primary, database, connectionString) {
   const logout = () => request("/api/auth/logout", { method: "POST" });
 
   await logout();
+  for (const [asset, type] of [["workspace.css", /text\/css/], ["presentation.js", /javascript/]]) {
+    const response = await http('/' + asset);
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get('content-type'), type);
+  }
   for (const page of ["/login/donor", "/login/organization", "/register/donor"]) {
     const response = await http(page, { redirect: "manual" });
     assert.equal(response.status, 200);
@@ -399,6 +419,21 @@ async function testAccountFlows(primary, database, connectionString) {
   assert.equal(entries.find((entry) => entry.username === "bank.renamed").password, null);
   await database.query("DELETE FROM account WHERE username = 'bank.renamed'");
   assert.equal((await credentials("organization")).some((entry) => entry.username === "bank.renamed"), false);
+
+  const freshPassword = "Bengaluru-new.demo.hospital-26!";
+  await database.query("INSERT INTO account (username, password_hash, role, is_demo, demo_key) VALUES ('new.demo.hospital', $1, 'hospital', true, 'new.demo.hospital')",
+    [await runAuth("hash", [freshPassword])]);
+  await database.query("INSERT INTO account (username, password_hash, role, is_demo) VALUES ('new.demo.bank', $1, 'blood-bank', true)",
+    [await runAuth("hash", ["Bengaluru-new.demo.bank-26!"])]);
+  await database.query("INSERT INTO account (username, password_hash, role) VALUES ('new.private.hospital', $1, 'hospital')",
+    [await runAuth("hash", [freshPassword])]);
+  entries = await credentials("organization");
+  assert.equal(entries.find((entry) => entry.username === "new.demo.hospital").password, freshPassword);
+  assert.equal(entries.find((entry) => entry.username === "new.demo.bank").password, "Bengaluru-new.demo.bank-26!");
+  assert.equal(entries.some((entry) => entry.username === "new.private.hospital"), false);
+  assert.equal((await login("new.demo.hospital", "organization", freshPassword)).role, "hospital");
+  await database.query("UPDATE account SET password_hash = $1 WHERE username = 'new.demo.bank'", [stored.password_hash]);
+  assert.equal((await credentials("organization")).find((entry) => entry.username === "new.demo.bank").password, null);
 
   const regular = await startTestService(connectionString, false);
   try {

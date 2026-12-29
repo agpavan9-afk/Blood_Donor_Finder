@@ -26,8 +26,10 @@ window.createBankManagement = function ({ api, escapeHtml: esc, heading, showToa
     '</button></div><p class="form-message error" role="alert" data-bank-error></p></form>';
 
   function inventory(data) {
-    const balances = table(["Blood group", "Available units"], data.stock.map((row) => '<tr><td>' + val(row.blood_group) +
-      '</td><td>' + stock(row.available_units) + '</td></tr>').join(''), "No stock.");
+    const balances = '<div class="inventory-grid">' + data.stock.map((row) =>
+      '<article class="stock-card" aria-label="' + val(row.blood_group) + ' inventory"><strong>' + val(row.blood_group) +
+      '</strong><span class="stock-count">' + val(row.available_units) + '</span><small>available units</small>' +
+      stock(row.available_units) + '</article>').join('') + '</div>';
     const history = table(["Transaction date", "Blood group", "Change", "Balance after entry", "Actor", "Reason", "Links"],
       data.history.map((row) => '<tr><td>' + val(row.transaction_date) + '</td><td>' + val(row.blood_group) +
       '</td><td>' + (row.quantity_change > 0 ? '+' : '') + val(row.quantity_change) + '</td><td>' + val(row.balance_after) +
