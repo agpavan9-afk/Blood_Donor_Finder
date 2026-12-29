@@ -396,15 +396,19 @@
         const panel = document.getElementById('demo-accounts');
         const tables = document.getElementById('demo-tables');
         const refresh = document.getElementById('refresh-demo');
+        let pending = false;
         const load = async function () {
-          if (refresh.disabled) return;
+          if (refresh.disabled) { pending = true; return; }
           refresh.disabled = true;
           tables.textContent = 'Loading accounts…';
           try {
             const accounts = await api('/auth/demo-accounts?portal=' + portal);
-            const sections = portal === 'donor' ? [['donor', 'Donor']] : [['hospital', 'Hospital'], ['blood-bank', 'Blood Bank']];
-            tables.innerHTML = sections.map(function (section) {
-              return credentialsTable(section[1], accounts.filter(function (account) { return account.role === section[0]; }));
+            const roleNames = { donor: 'Donor', hospital: 'Hospital', 'blood-bank': 'Blood Bank', admin: 'Admin' };
+            const preferred = portal === 'donor' ? ['donor'] : ['hospital', 'blood-bank'];
+            const roles = preferred.concat(accounts.map(function (account) { return account.role; }))
+              .filter(function (role, index, all) { return all.indexOf(role) === index; });
+            tables.innerHTML = roles.map(function (role) {
+              return credentialsTable(roleNames[role] || role, accounts.filter(function (account) { return account.role === role; }));
             }).join('') + '<p class="form-help">Select a username to fill the sign-in form. Synthetic credentials are available only in local demo mode.</p><p class="form-help">Local demo Admin signs in with <strong>admin</strong> / <strong>admin</strong>.</p>';
             tables.querySelectorAll('[data-demo-user]').forEach(function (button) {
               button.onclick = function () {
@@ -415,10 +419,14 @@
               };
             });
           } catch (error) { tables.textContent = error.message; }
-          finally { refresh.disabled = false; }
+          finally {
+            refresh.disabled = false;
+            if (pending) { pending = false; load(); }
+          }
         };
         panel.addEventListener('toggle', function () { if (panel.open) load(); });
         refresh.onclick = load;
+        load();
       } catch { setService(false); }
     }
     function showAuthPage() {

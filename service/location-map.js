@@ -174,7 +174,7 @@ window.createLocationMaps = function ({ api, escapeHtml: esc, heading, showToast
         '<thead><tr><th scope="col">Blood group</th><th scope="col">Units</th></tr></thead><tbody>' +
         site.stock.map(({ blood_group, available_units }) => '<tr><td>' + esc(blood_group) + '</td><td>' +
           window.bdfStatus.stock(available_units) + '</td></tr>').join('') + '</tbody></table></div>' : '';
-      list.innerHTML = rows.length ? rows.map((site) => '<details class="management-proposal"' + (role ? ' open' : '') + '><summary>' + esc(site.name) +
+      list.innerHTML = rows.length ? rows.map((site) => '<details class="management-proposal"><summary>' + esc(site.name) +
         (position(site) ? '' : ' · Location unavailable') + '</summary>' + details(site) + stock(site) + '</details>').join("") : '<p>No institutions match this filter.</p>';
     };
     const refresh = async (force = false) => {
